@@ -1125,53 +1125,8 @@ _PARA_LETRA = {"0": "O", "1": "I", "2": "Z", "4": "A", "5": "S", "6": "G", "7": 
 _PARA_NUMERO = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2", "A": "4", "S": "5", "G": "6", "T": "7", "B": "8"}
 
 
-def _limpar_grade_coluna(img_pil: Image.Image) -> np.ndarray:
-    """Remove fundo zebrado/cabeçalho e apaga completamente linhas horizontais e verticais da grade."""
-    rgb = np.array(img_pil.convert("RGB"))
-    cinza = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
-    h, w = cinza.shape
-
-    norm = np.full((h, w), 255.0, dtype=np.float32)
-    for y in range(h):
-        linha = cinza[y]
-        fundo = float(np.percentile(linha, 80))
-        if fundo < 135.0:
-            fundo_esc = float(np.percentile(linha, 20))
-            diff = np.maximum(0.0, linha - fundo_esc)
-            norm[y] = np.clip(255.0 - diff * 2.3, 0.0, 255.0)
-        else:
-            diff = np.maximum(0.0, fundo - linha)
-            norm[y] = np.clip(255.0 - diff * 2.2, 0.0, 255.0)
-
-    res = norm.astype(np.uint8)
-    ink = (res < 190).astype(np.uint8) * 255
-
-    # Remove linhas horizontais da grade (qualquer traço >= 35% da largura da coluna)
-    min_w = max(12, int(w * 0.35))
-    if w >= min_w:
-        h_close = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 1)))
-        h_lines = cv2.morphologyEx(h_close, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (min_w, 1)))
-        h_lines = cv2.dilate(h_lines, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 3)), iterations=1)
-        res[h_lines > 0] = 255
-
-    # Remove linhas verticais da grade (qualquer traço >= 24px de altura)
-    if h >= 24:
-        v_close = cv2.morphologyEx(ink, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 5)))
-        v_lines = cv2.morphologyEx(v_close, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 24)))
-        v_lines = cv2.dilate(v_lines, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 1)), iterations=1)
-        res[v_lines > 0] = 255
-
-    # Remove ruídos minúsculos (1 a 3 pixels) preservando acentos e pontos decimais
-    _, bin_inv = cv2.threshold(res, 195, 255, cv2.THRESH_BINARY_INV)
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(bin_inv, connectivity=8)
-    for lbl in range(1, num_labels):
-        cw = stats[lbl, cv2.CC_STAT_WIDTH]
-        ch = stats[lbl, cv2.CC_STAT_HEIGHT]
-        area = stats[lbl, cv2.CC_STAT_AREA]
-        if area <= 2 or (cw >= min_w and ch <= 3) or (ch >= 24 and cw <= 3):
-            res[labels == lbl] = 255
-
-    return res
+def _limpar_grade_coluna(gray: np.ndarray) -> np.ndarray:
+    return gray
 
 
 def _preparar_coluna_para_ocr(img_pil: Image.Image, escala: float = 3.5) -> tuple[Image.Image, Image.Image]:
@@ -1742,7 +1697,6 @@ class ExtTabAPI:
                     _RT.window.restore()
                 except Exception:
                     pass
-            return {"ok": False, "erro": f"Falha ao processar captura WinSpy: {exc}"}
 
     def aplicar_filtro_preview(self, brutos: list[str], filtro: str, manter_sem_padrao: bool = True) -> list[str]:
         return aplicar_mascara_linhas(brutos or [], filtro, manter_sem_padrao)

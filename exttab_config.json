@@ -1,5 +1,22 @@
 {
-  "tabs": [],
-  "activeTabId": null,
+  "tabs": [
+    {
+      "id": "tab_1796212764385_1",
+      "nome": "Leitura 1",
+      "projetoId": null,
+      "csv": "dados_extraidos.csv",
+      "teclaGatilho": "F2",
+      "teclaConclusao": "F3",
+      "pausarAhkAlvo": "none",
+      "modoCaptura": "segundo_plano",
+      "modoLoop": "continuo",
+      "acao": "pagedown",
+      "pausa": 1.5,
+      "esperaTopo": 2,
+      "minimizar": false,
+      "areas": []
+    }
+  ],
+  "activeTabId": "tab_1796212764385_1",
   "projetosSalvos": []
 }

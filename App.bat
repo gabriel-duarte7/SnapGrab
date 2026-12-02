@@ -16,7 +16,7 @@ if exist "venv\Scripts\pythonw.exe" (
 :: Tenta executar sem janela de console usando pythonw / pyw
 where pythonw >nul 2>&1
 if %errorlevel%==0 (
-    start "" pythonw "robo_app_2.py"
+    start "" pythonw "robo_app.py"
     exit /b
 )
 
@@ -27,7 +27,7 @@ if %errorlevel%==0 (
 )
 
 :: Fallback: executa com python normal e pausa caso ocorra algum erro
-python "robo_app_2.py"
+python "robo_app.py"
 if %errorlevel% neq 0 (
     echo.
     echo [ERRO] Nao foi possivel iniciar o robo_app.py.
