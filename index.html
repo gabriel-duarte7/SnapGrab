@@ -1,0 +1,2979 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ExtTab — Extrator de Tabelas</title>
+  <style>
+    :root {
+      --gray-base: #c7c7c7;
+      --taupe-light: #ccbdba;
+      --taupe-mid: #d0b3ad;
+      --peach-soft: #d99d8f;
+      --orange-soft: #e28368;
+      --orange-main: #ea6320;
+      --orange-dark: #a54617;
+
+      --surface: #f5f2f1;
+      --surface-2: #ebe6e5;
+      --surface-3: #e0d9d7;
+      --border: #b8aeac;
+      --border-strong: #9e918e;
+      --text: #1c1615;
+      --muted: #574b49;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    ::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+
+    ::-webkit-scrollbar-track {
+      background: var(--gray-base);
+      border-radius: 6px;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      background: linear-gradient(180deg, var(--orange-soft), var(--orange-dark));
+      border-radius: 6px;
+      border: 2px solid var(--gray-base);
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+      background: linear-gradient(180deg, var(--orange-main), var(--orange-dark));
+    }
+
+    body {
+      background: linear-gradient(135deg, var(--gray-base) 0%, var(--taupe-light) 55%, var(--taupe-mid) 100%);
+      background-attachment: fixed;
+      color: var(--text);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-height: 100vh;
+    }
+
+    .sq-icon {
+      width: 20px;
+      height: 20px;
+      min-width: 20px;
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(234, 99, 32, 0.14);
+      border: 1px solid rgba(165, 70, 23, 0.35);
+      color: var(--orange-dark);
+      transition: 0.15s;
+    }
+
+    .sq-icon svg {
+      width: 12px;
+      height: 12px;
+      stroke: currentColor;
+      stroke-width: 2.2;
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .btn-primary .sq-icon,
+    .btn-start .sq-icon {
+      background: rgba(255, 255, 255, 0.2);
+      border-color: rgba(255, 255, 255, 0.45);
+      color: #ffffff;
+    }
+
+    @keyframes tabCreatePop {
+      0% {
+        opacity: 0;
+        transform: translateY(-6px) scale(0.92);
+        box-shadow: 0 0 0 0 rgba(234, 99, 32, 0.55);
+      }
+      60% {
+        opacity: 1;
+        transform: translateY(0) scale(1.03);
+        box-shadow: 0 0 0 6px rgba(234, 99, 32, 0.18);
+      }
+      100% {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+        box-shadow: 0 0 0 0 rgba(234, 99, 32, 0);
+      }
+    }
+
+    @keyframes saveFlashWave {
+      0% {
+        box-shadow: 0 0 0 0 rgba(234, 99, 32, 0.65);
+        border-color: var(--orange-main);
+      }
+      50% {
+        box-shadow: 0 0 0 8px rgba(226, 131, 104, 0.18);
+        border-color: var(--orange-dark);
+      }
+      100% {
+        box-shadow: 0 1px 3px rgba(28, 22, 21, 0.08);
+      }
+    }
+
+    .anim-new-tab {
+      animation: tabCreatePop 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .anim-saved {
+      animation: saveFlashWave 0.65s ease-out;
+    }
+
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: linear-gradient(90deg, var(--surface) 0%, var(--surface-2) 100%);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 18px;
+      box-shadow: 0 3px 10px rgba(28, 22, 21, 0.08);
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+    }
+
+    .brand-badge {
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--orange-main), var(--orange-dark));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-weight: 800;
+      font-size: 0.85rem;
+      letter-spacing: -0.02em;
+      box-shadow: 0 2px 6px rgba(165, 70, 23, 0.32);
+    }
+
+    .title-group h1 {
+      font-size: 1.25rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      background: linear-gradient(90deg, var(--orange-dark), var(--orange-main));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .title-group p {
+      font-size: 0.81rem;
+      color: var(--muted);
+      margin-top: 1px;
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      font-weight: 700;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .status-badge.running {
+      border-color: var(--orange-main);
+      color: var(--orange-dark);
+      background: linear-gradient(135deg, rgba(234, 99, 32, 0.16), rgba(217, 157, 143, 0.25));
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      background: var(--border-strong);
+    }
+
+    .status-badge.running .dot {
+      background: var(--orange-main);
+      box-shadow: 0 0 0 3px rgba(234, 99, 32, 0.25);
+    }
+
+    .tabs-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 8px 12px;
+      box-shadow: 0 3px 10px rgba(28, 22, 21, 0.07);
+    }
+
+    .tabs-left,
+    .tabs-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .tab-btn {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 5px 7px 5px 12px;
+      border-radius: 8px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: 0.15s;
+      user-select: none;
+    }
+
+    .tab-btn:hover {
+      border-color: var(--orange-soft);
+      color: var(--text);
+    }
+
+    .tab-btn.active {
+      background: linear-gradient(135deg, rgba(234, 99, 32, 0.16), rgba(217, 157, 143, 0.26));
+      border-color: var(--orange-main);
+      color: var(--text);
+      font-weight: 700;
+    }
+
+    .unsaved-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
+      background: var(--orange-main);
+      display: inline-block;
+    }
+
+    .tab-close-box {
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: 0.15s;
+    }
+
+    .tab-close-box svg {
+      width: 11px;
+      height: 11px;
+      stroke: currentColor;
+      stroke-width: 2.3;
+      fill: none;
+      stroke-linecap: round;
+    }
+
+    .tab-close-box:hover {
+      border-color: var(--orange-dark);
+      background: var(--orange-main);
+      color: #ffffff;
+    }
+
+    .tab-rename-input {
+      background: var(--surface);
+      border: 1px solid var(--orange-main);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 2px 7px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      width: 135px;
+      outline: none;
+    }
+
+    .btn-inline-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+    }
+
+    .btn-project-save {
+      background: linear-gradient(135deg, rgba(234, 99, 32, 0.18), rgba(226, 131, 104, 0.24));
+      border: 1px solid var(--orange-main);
+      color: var(--orange-dark);
+      padding: 6px 12px;
+      font-size: 0.78rem;
+      white-space: nowrap;
+    }
+
+    .btn-project-save:hover {
+      background: linear-gradient(135deg, var(--orange-main), var(--orange-dark));
+      color: #ffffff;
+    }
+
+    .btn-project-save:hover .sq-icon {
+      background: rgba(255, 255, 255, 0.22);
+      border-color: rgba(255, 255, 255, 0.5);
+      color: #ffffff;
+    }
+
+    .btn-project-load {
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      padding: 6px 12px;
+      font-size: 0.78rem;
+      white-space: nowrap;
+    }
+
+    .btn-project-load:hover {
+      border-color: var(--orange-main);
+      color: var(--orange-dark);
+      background: rgba(217, 157, 143, 0.22);
+    }
+
+    .context-menu {
+      display: none;
+      position: fixed;
+      z-index: 2000;
+      min-width: 182px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 6px;
+      box-shadow: 0 12px 28px rgba(28, 22, 21, 0.2);
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .context-menu.open {
+      display: flex;
+    }
+
+    .context-menu-header {
+      font-size: 0.71rem;
+      font-weight: 700;
+      color: var(--muted);
+      padding: 4px 10px 6px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 210px;
+    }
+
+    .context-item {
+      background: transparent;
+      border: none;
+      color: var(--text);
+      text-align: left;
+      padding: 7px 10px;
+      border-radius: 6px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+    }
+
+    .context-item:hover {
+      background: rgba(234, 99, 32, 0.14);
+      color: var(--orange-dark);
+    }
+
+    .context-item.danger:hover {
+      background: rgba(165, 70, 23, 0.16);
+      color: var(--orange-dark);
+    }
+
+    .toast-msg {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 2500;
+      background: linear-gradient(135deg, var(--surface) 0%, var(--taupe-light) 100%);
+      border: 1px solid var(--orange-main);
+      color: var(--text);
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 0.81rem;
+      font-weight: 700;
+      box-shadow: 0 10px 24px rgba(28, 22, 21, 0.2);
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(12px) scale(0.95);
+      transition: 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .toast-msg.show {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 370px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+
+    .col-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 3px 10px rgba(28, 22, 21, 0.07);
+    }
+
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .section-title {
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--orange-dark);
+    }
+
+    label {
+      display: block;
+      font-size: 0.76rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+      font-weight: 600;
+    }
+
+    input[type="text"],
+    input[type="number"],
+    select,
+    textarea {
+      width: 100%;
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      padding: 8px 10px;
+      border-radius: 8px;
+      font-size: 0.81rem;
+      outline: none;
+      transition: 0.15s;
+    }
+
+    input:focus,
+    select:focus,
+    textarea:focus {
+      background: var(--surface);
+      border-color: var(--orange-main);
+      box-shadow: 0 0 0 3px rgba(234, 99, 32, 0.16);
+    }
+
+    .row-inline {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    button {
+      border: none;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 0.81rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+
+    .btn-ghost {
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      padding: 7px 11px;
+      font-size: 0.78rem;
+      white-space: nowrap;
+    }
+
+    .btn-ghost:hover {
+      border-color: var(--orange-main);
+      color: var(--orange-dark);
+      background: rgba(217, 157, 143, 0.25);
+    }
+
+    .btn-ghost.active-view {
+      border-color: var(--orange-main);
+      background: rgba(234, 99, 32, 0.16);
+      color: var(--orange-dark);
+      font-weight: 700;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, var(--orange-main) 0%, var(--orange-soft) 55%, var(--orange-dark) 100%);
+      border: 1px solid var(--orange-dark);
+      color: #ffffff;
+      padding: 10px 14px;
+      width: 100%;
+      box-shadow: 0 2px 6px rgba(165, 70, 23, 0.28);
+    }
+
+    .btn-primary:hover {
+      filter: brightness(1.05);
+      transform: translateY(-1px);
+    }
+
+    .btn-start {
+      background: linear-gradient(135deg, var(--orange-main) 0%, var(--orange-dark) 100%);
+      border: 1px solid var(--orange-dark);
+      color: #ffffff;
+      flex: 1;
+      padding: 10px;
+      box-shadow: 0 2px 6px rgba(165, 70, 23, 0.25);
+    }
+
+    .btn-start:hover {
+      filter: brightness(1.06);
+    }
+
+    .btn-stop {
+      background: var(--surface-3);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      flex: 1;
+      padding: 10px;
+    }
+
+    .btn-stop:hover {
+      border-color: var(--orange-dark);
+      color: var(--orange-dark);
+      background: rgba(217, 157, 143, 0.32);
+    }
+
+    .checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .checkbox-row input {
+      accent-color: var(--orange-main);
+      width: 15px;
+      height: 15px;
+    }
+
+    .mask-hint {
+      font-size: 0.73rem;
+      color: var(--text);
+      background: linear-gradient(135deg, var(--surface-2), rgba(208, 179, 173, 0.28));
+      border: 1px dashed var(--border-strong);
+      border-radius: 7px;
+      padding: 7px 9px;
+      line-height: 1.45;
+    }
+
+    .mask-hint.field-note {
+      margin-top: 5px;
+      padding: 5px 8px;
+      font-size: 0.71rem;
+      color: var(--muted);
+    }
+
+    .mask-hint code {
+      color: var(--orange-dark);
+      background: rgba(234, 99, 32, 0.16);
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-weight: 600;
+    }
+
+    .areas-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 12px;
+    }
+
+    .area-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+
+    .area-card.selected {
+      background: var(--surface);
+      border-color: var(--orange-main);
+      box-shadow: 0 0 0 2px rgba(234, 99, 32, 0.2);
+    }
+
+    .area-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .area-title {
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .coords-tag {
+      font-size: 0.71rem;
+      color: var(--muted);
+      font-family: "Cascadia Code", Consolas, monospace;
+    }
+
+    .preview-box {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      height: 138px;
+      padding: 6px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      overflow-y: auto;
+      overflow-x: auto;
+    }
+
+    .preview-box img {
+      display: block;
+      width: auto;
+      min-width: 72px;
+      max-width: 100%;
+      height: auto;
+      image-rendering: -webkit-optimize-contrast;
+    }
+
+    .mask-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 7px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .mask-box input[type="text"] {
+      padding: 5px 8px;
+      font-size: 0.78rem;
+      font-family: "Cascadia Code", Consolas, monospace;
+    }
+
+    .area-footer {
+      font-size: 0.72rem;
+      text-align: center;
+      color: var(--muted);
+    }
+
+    .area-card.selected .area-footer {
+      color: var(--orange-dark);
+      font-weight: 700;
+    }
+
+    .output-box {
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      border-radius: 9px;
+      min-height: 200px;
+      max-height: 440px;
+      overflow: auto;
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 0.82rem;
+      color: var(--text);
+    }
+
+    .extracted-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.81rem;
+    }
+
+    .extracted-table th {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      background: var(--surface-3);
+      color: var(--text);
+      font-weight: 700;
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border-strong);
+      border-right: 1px solid var(--border);
+      white-space: nowrap;
+      cursor: pointer;
+    }
+
+    .extracted-table th.col-active {
+      background: rgba(234, 99, 32, 0.2);
+      color: var(--orange-dark);
+    }
+
+    .extracted-table td {
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      font-family: "Cascadia Code", Consolas, monospace;
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+
+    .extracted-table td.col-active {
+      background: rgba(234, 99, 32, 0.08);
+    }
+
+    .extracted-table tr:nth-child(even) td {
+      background-color: rgba(255, 255, 255, 0.35);
+    }
+
+    .extracted-table tr:nth-child(even) td.col-active {
+      background-color: rgba(234, 99, 32, 0.12);
+    }
+
+    .extracted-table .row-num {
+      width: 44px;
+      text-align: center;
+      color: var(--muted);
+      font-weight: 600;
+      background: var(--surface);
+    }
+
+    .line-list-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 12px;
+      border-bottom: 1px solid var(--border);
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 0.82rem;
+    }
+
+    .line-list-num {
+      min-width: 32px;
+      color: var(--muted);
+      font-size: 0.74rem;
+      text-align: right;
+    }
+
+    .alert-banner {
+      display: none;
+      background: rgba(165, 70, 23, 0.14);
+      border: 1px solid var(--orange-dark);
+      color: var(--orange-dark);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+
+    .empty-state {
+      color: var(--muted);
+      font-size: 0.82rem;
+      text-align: center;
+      padding: 26px 12px;
+      border: 1px dashed var(--border-strong);
+      border-radius: 9px;
+      background: var(--surface-2);
+    }
+
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(28, 22, 21, 0.52);
+      backdrop-filter: blur(2px);
+      z-index: 999;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-card {
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      width: 100%;
+      max-width: 740px;
+      max-height: 88vh;
+      overflow-y: auto;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: 0 20px 44px rgba(28, 22, 21, 0.24);
+    }
+
+    .code-area {
+      font-family: "Cascadia Code", Consolas, monospace;
+      font-size: 0.77rem;
+      line-height: 1.45;
+      min-height: 185px;
+      resize: vertical;
+      background: var(--surface-2);
+      color: var(--text);
+    }
+
+    .saved-project-item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .saved-project-item.auto-run {
+      border-color: var(--orange-main);
+      background: var(--surface);
+    }
+
+    .saved-project-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .saved-project-title {
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .saved-project-meta {
+      font-size: 0.74rem;
+      color: var(--muted);
+    }
+
+    .saved-project-checks {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      padding-top: 4px;
+      border-top: 1px dashed var(--border);
+    }
+
+    .badge-pill {
+      display: inline-block;
+      font-size: 0.69rem;
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-weight: 700;
+      background: rgba(234, 99, 32, 0.16);
+      color: var(--orange-dark);
+      margin-left: 6px;
+    }
+
+    .badge-pill.auto-badge {
+      background: var(--taupe-mid);
+      color: var(--text);
+    }
+  </style>
+</head>
+<body>
+  <header id="appHeader">
+    <div class="brand-row">
+      <div class="brand-badge">ET</div>
+      <div class="title-group">
+        <h1>ExtTab</h1>
+        <p>Leitura rápida de tabelas na tela para CSV e integração com automações da rotina.</p>
+      </div>
+    </div>
+    <div id="statusBadge" class="status-badge">
+      <span class="dot"></span>
+      <span id="statusText">Parado</span>
+    </div>
+  </header>
+
+  <div class="tabs-bar" id="tabsBar"></div>
+  <div id="erroCsvBanner" class="alert-banner"></div>
+
+  <!-- MENU DE CONTEXTO (BOTÃO DIREITO NA ABA) -->
+  <div id="tabContextMenu" class="context-menu">
+    <div id="ctxMenuHeader" class="context-menu-header">Aba</div>
+    <button class="context-item" onclick="acaoMenuContexto('renomear')">
+      <span class="sq-icon"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
+      <span>Renomear</span>
+    </button>
+    <button class="context-item" onclick="acaoMenuContexto('salvar')">
+      <span class="sq-icon"><svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg></span>
+      <span>Salvar</span>
+    </button>
+    <button class="context-item danger" onclick="acaoMenuContexto('fechar')">
+      <span class="sq-icon"><svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></span>
+      <span>Fechar</span>
+    </button>
+  </div>
+
+  <!-- TOAST -->
+  <div id="toastMsg" class="toast-msg">
+    <span class="sq-icon"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg></span>
+    <span id="toastText">Salvo</span>
+  </div>
+
+  <div class="layout">
+    <div class="col-stack">
+      <!-- 1. ADICIONAR COLUNA -->
+      <div class="card">
+        <div class="card-header">
+          <span class="section-title">1. Adicionar Coluna</span>
+          <button class="btn-ghost" style="padding: 5px 9px; font-size: 0.74rem;" title="Abrir WindowSpy.ahk do AutoHotkey" onclick="abrirWindowSpy()">Window Spy</button>
+        </div>
+
+        <div>
+          <label for="inpNomeColuna">Nome da coluna</label>
+          <input type="text" id="inpNomeColuna" placeholder="Ex: Destino" />
+        </div>
+
+        <div>
+          <label for="selJanelaAlvo">Janela / Aplicativo alvo desta coluna</label>
+          <div class="row-inline">
+            <select id="selJanelaAlvo">
+              <option value="0">Detectar via WinSpy (Automático)</option>
+            </select>
+            <button class="btn-ghost" title="Atualizar lista de janelas" onclick="atualizarJanelas()">↻</button>
+            <button class="btn-ghost" onclick="focarJanelaSelecionada()">Focar</button>
+          </div>
+        </div>
+
+        <div>
+          <label for="selTipoLeituraNovo">Tipo de dado da coluna</label>
+          <select id="selTipoLeituraNovo">
+            <option value="padrao">Padrão (Texto e Números)</option>
+            <option value="placa">Placa Veicular (Mercosul / Antiga)</option>
+            <option value="numero">Numérico (mín. 1 dígito / decimais)</option>
+          </select>
+        </div>
+
+        <div>
+          <label for="inpFiltroNovo">Máscara de extração / exclusão (opcional)</label>
+          <input type="text" id="inpFiltroNovo" placeholder="Ex: @@@ @@@@ X" />
+          <div class="mask-hint field-note">
+            <code>@</code> letra/número &nbsp;•&nbsp; <code>#</code> número &nbsp;•&nbsp; <code>$</code> letra &nbsp;•&nbsp; <code>X</code> manter.<br />
+            Ex.: <code>Placa; @@@ @@@@ X</code> extrai apenas o destino após a placa.
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="chkManterSemPadraoNovo" checked />
+          <span>Manter linhas sem o padrão (ex: MARINGÁ)</span>
+        </label>
+
+        <button id="btnMarcarWinSpy" class="btn-primary btn-inline-icon" onclick="marcarComAhk()">
+          <span class="sq-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg></span>
+          <span>Marcar Área com WinSpy (AHK)</span>
+        </button>
+      </div>
+
+      <!-- 2. AUTOMAÇÃO & INTEGRAÇÃO -->
+      <div class="card">
+        <div class="card-header">
+          <span class="section-title">2. Gatilho & Automação</span>
+          <button class="btn-ghost btn-inline-icon" onclick="abrirModalAhk()">
+            <span class="sq-icon"><svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></span>
+            <span>Gerar Script AHK v2</span>
+          </button>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label for="selTeclaGatilho">Tecla para iniciar leitura</label>
+            <select id="selTeclaGatilho" onchange="atualizarConfigTab()">
+              <option value="F2" selected>F2 (Global)</option>
+              <option value="F3">F3 (Global)</option>
+              <option value="F4">F4 (Global)</option>
+              <option value="F6">F6 (Global)</option>
+              <option value="F7">F7 (Global)</option>
+              <option value="F8">F8 (Global)</option>
+              <option value="F9">F9 (Global)</option>
+              <option value="F10">F10 (Global)</option>
+              <option value="F11">F11 (Global)</option>
+              <option value="F12">F12 (Global)</option>
+              <option value="Ctrl+Shift+F2">Ctrl + Shift + F2</option>
+              <option value="none">Desativado</option>
+            </select>
+          </div>
+
+          <div>
+            <label for="selTeclaConclusao">Sinal ao terminar leitura</label>
+            <select id="selTeclaConclusao" onchange="atualizarConfigTab()">
+              <option value="none">Não enviar tecla</option>
+              <option value="F3" selected>Enviar F3</option>
+              <option value="F4">Enviar F4</option>
+              <option value="F6">Enviar F6</option>
+              <option value="F7">Enviar F7</option>
+              <option value="F8">Enviar F8</option>
+              <option value="F9">Enviar F9</option>
+              <option value="F10">Enviar F10</option>
+              <option value="Ctrl+Shift+F3">Ctrl + Shift + F3</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label for="selPausarAhk">Pausar automação externa enquanto lê</label>
+          <div class="row-inline">
+            <select id="selPausarAhk" onchange="atualizarConfigTab()">
+              <option value="none">Não pausar scripts AHK</option>
+              <option value="todos">Pausar qualquer script AHK em execução</option>
+            </select>
+            <button class="btn-ghost" title="Detectar scripts .ahk rodando agora" onclick="atualizarScriptsAhk()">↻</button>
+          </div>
+        </div>
+
+        <div class="mask-hint" id="resumoFluxoAhk"></div>
+      </div>
+
+      <!-- 3. CONFIGURAÇÃO DO LOOP -->
+      <div class="card">
+        <div class="section-title" id="tituloConfigLoop">3. Configuração do Loop</div>
+
+        <div>
+          <label for="inpCsv">Arquivo CSV desta leitura</label>
+          <div class="row-inline">
+            <input type="text" id="inpCsv" value="dados_extraidos.csv" onchange="atualizarConfigTab()" />
+            <button class="btn-ghost" onclick="abrirCsv()">Abrir</button>
+          </div>
+        </div>
+
+        <div>
+          <label for="selModoCaptura">Modo de captura e foco</label>
+          <select id="selModoCaptura" onchange="atualizarConfigTab()">
+            <option value="segundo_plano">2º Plano</option>
+            <option value="foco">Alternar Foco</option>
+          </select>
+          <div class="mask-hint field-note" id="descModoCaptura"></div>
+        </div>
+
+        <div>
+          <label for="selModoLoop">Comportamento da varredura</label>
+          <select id="selModoLoop" onchange="atualizarConfigTab()">
+            <option value="continuo">Contínuo</option>
+            <option value="unica">Varredura única</option>
+          </select>
+          <div class="mask-hint field-note" id="descModoLoop"></div>
+        </div>
+
+        <div>
+          <label for="selAcao">Como rolar a tabela</label>
+          <select id="selAcao" onchange="atualizarConfigTab()">
+            <option value="pagedown">PageDown / PageUp</option>
+            <option value="down">Seta para Baixo / Cima</option>
+            <option value="scroll">Scroll do Mouse</option>
+            <option value="none">Não rolar</option>
+          </select>
+          <div class="mask-hint field-note" id="descAcao"></div>
+        </div>
+
+        <div class="grid-2">
+          <div>
+            <label for="inpPausa">Pausa rolagem (s)</label>
+            <input type="number" id="inpPausa" step="0.1" min="0.2" value="1.5" onchange="atualizarConfigTab()" />
+          </div>
+          <div>
+            <label for="inpEsperaTopo">Espera no topo (s)</label>
+            <input type="number" id="inpEsperaTopo" step="0.5" min="0.5" value="2.0" onchange="atualizarConfigTab()" />
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="chkMinimizar" onchange="atualizarConfigTab()" />
+          <span>Minimizar esta janela durante o loop</span>
+        </label>
+
+        <div class="row-inline" style="margin-top: 4px;">
+          <button class="btn-start btn-inline-icon" onclick="iniciarLoop()">
+            <span class="sq-icon"><svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg></span>
+            <span>Iniciar Loop</span>
+          </button>
+          <button class="btn-stop btn-inline-icon" onclick="pararLoop()">
+            <span class="sq-icon"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12"/></svg></span>
+            <span>Parar (ESC)</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- COLUNA DIREITA -->
+    <div class="col-stack">
+      <div class="card">
+        <div class="card-header">
+          <span class="section-title" id="tituloColunas">Colunas Configuradas & Prévia do Recorte (0)</span>
+          <button class="btn-ghost" onclick="limparTodasColunas()">Limpar Todas</button>
+        </div>
+        <div id="areasContainer" class="areas-grid"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="section-title" id="tituloDadosExtraidos">Dados Extraídos (0 linhas)</span>
+          <div class="row-inline" style="flex-wrap: wrap;">
+            <button id="btnModoTabela" class="btn-ghost active-view" onclick="alternarModoVisualizacao('tabela')">Tabela (CSV)</button>
+            <button id="btnModoLista" class="btn-ghost" onclick="alternarModoVisualizacao('lista')">Coluna Selecionada</button>
+            <button class="btn-ghost" onclick="copiarTextoExtraido()">Copiar Coluna</button>
+            <button class="btn-ghost" onclick="copiarTabelaCsv()">Copiar Tabela</button>
+            <button class="btn-ghost" onclick="limparDadosTab()">Limpar Prévia</button>
+          </div>
+        </div>
+        <div id="dadosOutput" class="output-box"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL EDITAR FUNÇÃO DA COLUNA -->
+  <div id="modalEditarColuna" class="modal-backdrop" onclick="fecharModalEditarColuna(event)">
+    <div class="modal-card" style="max-width: 540px;" onclick="event.stopPropagation()">
+      <div class="card-header">
+        <span class="section-title" id="tituloModalEditarColuna">Editar Função da Coluna</span>
+        <button class="btn-ghost" onclick="document.getElementById('modalEditarColuna').classList.remove('open')">Fechar</button>
+      </div>
+
+      <div>
+        <label for="editColNome">Nome da coluna</label>
+        <input type="text" id="editColNome" />
+      </div>
+
+      <div>
+        <label for="editColJanela">Janela / Aplicativo alvo</label>
+        <select id="editColJanela"></select>
+      </div>
+
+      <div>
+        <label for="editColTipo">Tipo de leitura e correção OCR</label>
+        <select id="editColTipo">
+          <option value="padrao">Padrão (Texto e Números)</option>
+          <option value="placa">Placa Veicular (Correção Mercosul / Antiga)</option>
+          <option value="numero">Numérico (mín. 1 dígito / decimais)</option>
+        </select>
+      </div>
+
+      <div>
+        <label for="editColFiltro">Máscara de extração / exclusão</label>
+        <input type="text" id="editColFiltro" placeholder="Ex: @@@ @@@@ X" />
+      </div>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="editColManter" />
+        <span>Manter linhas sem o padrão (ex: MARINGÁ)</span>
+      </label>
+
+      <div class="grid-2">
+        <div>
+          <label for="editColX1">X1 (Esquerda)</label>
+          <input type="number" id="editColX1" />
+        </div>
+        <div>
+          <label for="editColY1">Y1 (Topo)</label>
+          <input type="number" id="editColY1" />
+        </div>
+        <div>
+          <label for="editColX2">X2 (Direita)</label>
+          <input type="number" id="editColX2" />
+        </div>
+        <div>
+          <label for="editColY2">Y2 (Base)</label>
+          <input type="number" id="editColY2" />
+        </div>
+      </div>
+
+      <div class="row-inline" style="justify-content: space-between; margin-top: 6px; flex-wrap: wrap;">
+        <button class="btn-ghost btn-inline-icon" onclick="remarcarColunaEditada()">
+          <span class="sq-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/></svg></span>
+          <span>Remarcar com WinSpy (AHK)</span>
+        </button>
+        <div class="row-inline">
+          <button class="btn-ghost" onclick="document.getElementById('modalEditarColuna').classList.remove('open')">Cancelar</button>
+          <button class="btn-start" style="flex: initial; padding: 9px 18px;" onclick="salvarEdicaoColuna()">Salvar Alterações</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL CONFIRMAÇÃO AO FECHAR / SALVAR DADOS NÃO SALVOS -->
+  <div id="modalConfirmarSaida" class="modal-backdrop">
+    <div class="modal-card" style="max-width: 500px;" onclick="event.stopPropagation()">
+      <div class="card-header">
+        <span class="section-title" id="tituloModalSaida">Dados Não Salvos</span>
+        <button class="btn-ghost" onclick="fecharModalSaida()">Fechar</button>
+      </div>
+
+      <p id="textoModalSaida" style="font-size: 0.85rem; color: var(--text); line-height: 1.5;">
+        Deseja salvar suas configurações antes de sair? Dados não salvos serão excluídos.
+      </p>
+
+      <div>
+        <label for="inpNomeSalvarAoSair">Nome do projeto para salvar</label>
+        <input type="text" id="inpNomeSalvarAoSair" placeholder="Ex: Leitura Principal" />
+      </div>
+
+      <label class="checkbox-row">
+        <input type="checkbox" id="chkAbrirSalvarAoSair" checked />
+        <span>Sempre abrir este projeto ao iniciar o aplicativo</span>
+      </label>
+
+      <div class="row-inline" style="margin-top: 6px; justify-content: flex-end; flex-wrap: wrap;">
+        <button class="btn-ghost" onclick="fecharModalSaida()">Cancelar</button>
+        <button class="btn-stop" style="flex: initial; padding: 9px 14px;" onclick="executarSaidaSemSalvar()">Excluir Não Salvos e Fechar</button>
+        <button class="btn-start" style="flex: initial; padding: 9px 16px;" onclick="executarSalvarESair()">Salvar e Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL PROJETOS SALVOS -->
+  <div id="modalProjetos" class="modal-backdrop" onclick="fecharModalProjetos(event)">
+    <div class="modal-card" onclick="event.stopPropagation()">
+      <div class="card-header">
+        <span class="section-title">Projetos Salvos & Inicialização Automática</span>
+        <button class="btn-ghost" onclick="document.getElementById('modalProjetos').classList.remove('open')">Fechar</button>
+      </div>
+
+      <div class="saved-project-item" style="border-color: var(--orange-main);">
+        <span class="section-title" style="font-size: 0.74rem;">Salvar Aba Atual como Projeto</span>
+        <div class="row-inline">
+          <input type="text" id="inpNomeProjetoSalvar" placeholder="Nome do projeto (Ex: Rotas SC - 1º Turno)" />
+          <button class="btn-primary" style="width: auto; padding: 8px 16px; white-space: nowrap;" onclick="salvarProjetoAtual()">Salvar Projeto</button>
+        </div>
+        <div class="saved-project-checks" style="border-top: none; padding-top: 2px;">
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkNovoProjAbrir" checked />
+            <span>Sempre abrir este projeto ao iniciar o aplicativo</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkNovoProjExecutar" onchange="if(this.checked) document.getElementById('chkNovoProjAbrir').checked = true;" />
+            <span>Executar este projeto automaticamente junto com o aplicativo</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="section-title" style="font-size: 0.74rem; margin-top: 2px;">Projetos Salvos Disponíveis</div>
+      <div id="listaProjetosSalvos" style="display: flex; flex-direction: column; gap: 10px;"></div>
+    </div>
+  </div>
+
+  <!-- MODAL GERADOR DE SCRIPT AHK V2 -->
+  <div id="modalAhk" class="modal-backdrop" onclick="fecharModalAhk(event)">
+    <div class="modal-card" onclick="event.stopPropagation()">
+      <div class="card-header">
+        <span class="section-title">Modelos Prontos de AutoHotkey v2 para esta Leitura</span>
+        <button class="btn-ghost" onclick="document.getElementById('modalAhk').classList.remove('open')">Fechar</button>
+      </div>
+
+      <div>
+        <div class="card-header" style="margin-bottom: 5px;">
+          <label style="margin:0;">Opção A — Loop por Sinal (F2 inicia → ExtTab lê tudo → Dispara F3 → AHK lê CSV, cola e repete)</label>
+          <button class="btn-ghost" onclick="copiarTextarea('txtAhkModeloA')">Copiar Código A</button>
+        </div>
+        <textarea id="txtAhkModeloA" class="code-area" readonly></textarea>
+      </div>
+
+      <div>
+        <div class="card-header" style="margin-bottom: 5px;">
+          <label style="margin:0;">Opção B — AHK Contínuo Pausado Automaticamente (AHK envia F2, fica pausado durante o OCR e continua ao despausar)</label>
+          <button class="btn-ghost" onclick="copiarTextarea('txtAhkModeloB')">Copiar Código B</button>
+        </div>
+        <textarea id="txtAhkModeloB" class="code-area" readonly></textarea>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const DESCRICOES_LOOP = {
+      modoCaptura: {
+        segundo_plano: "Lê e rola o controle (ClassNN) em 2º plano sem roubar o foco da sua tela atual.",
+        foco: "Traz a janela de destino para a frente antes de capturar e rolar."
+      },
+      modoLoop: {
+        continuo: "Desce até o fim, volta ao topo, aguarda e repete o ciclo.",
+        unica: "Lê a tabela do início até o fim uma única vez e para."
+      },
+      acao: {
+        pagedown: "Avança de página em página usando PageDown e retorna com PageUp.",
+        down: "Desce linha por linha usando Seta para Baixo e sobe com Seta para Cima.",
+        scroll: "Rola a área usando a roda do mouse para cima e para baixo.",
+        none: "Não rola a tabela; lê apenas o que está visível na tela fixa."
+      }
+    };
+
+    const ROTULOS_TIPO_LEITURA = {
+      padrao: "Padrão",
+      placa: "Placa Veicular",
+      numero: "Numérico (1+ dígito)"
+    };
+
+    let inicializado = false;
+
+    let state = {
+      tabs: [],
+      activeTabId: null,
+      projetosSalvos: [],
+      selectedColIdx: 0,
+      editingColIdx: null,
+      modoVisualizacao: "tabela",
+      janelas: [],
+      scriptsAhk: [],
+      contextTabId: null,
+      renamingTabId: null,
+      newlyCreatedTabId: null,
+      savedTabId: null,
+      modoModalSaida: "app",
+      tabIdFecharPendente: null
+    };
+
+    function clonarObjeto(obj) {
+      return JSON.parse(JSON.stringify(obj));
+    }
+
+    function escaparHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function mostrarToast(msg) {
+      const el = document.getElementById("toastMsg");
+      document.getElementById("toastText").textContent = msg;
+      el.classList.add("show");
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    function acionarAnimacaoSalvar(tabId) {
+      state.savedTabId = tabId;
+      const hdr = document.getElementById("appHeader");
+      if (hdr) {
+        hdr.classList.remove("anim-saved");
+        void hdr.offsetWidth;
+        hdr.classList.add("anim-saved");
+      }
+      renderizarTabs();
+      setTimeout(() => {
+        state.savedTabId = null;
+      }, 700);
+    }
+
+    function criarNovaTabObj(idx) {
+      return {
+        id: "tab_" + Date.now() + "_" + idx,
+        nome: "Leitura " + idx,
+        projetoId: null,
+        csv: idx === 1 ? "dados_extraidos.csv" : `dados_extraidos_${idx}.csv`,
+        teclaGatilho: idx === 1 ? "F2" : "none",
+        teclaConclusao: "F3",
+        pausarAhkAlvo: "none",
+        modoCaptura: "segundo_plano",
+        modoLoop: "continuo",
+        acao: "pagedown",
+        pausa: 1.5,
+        esperaTopo: 2.0,
+        minimizar: false,
+        areas: []
+      };
+    }
+
+    function getActiveTab() {
+      if (!state.tabs.length) {
+        const nova = criarNovaTabObj(1);
+        state.tabs = [nova];
+        state.activeTabId = nova.id;
+      }
+      return state.tabs.find(t => t.id === state.activeTabId) || state.tabs[0];
+    }
+
+    function normalizarTabComparacao(tab) {
+      if (!tab) return {};
+      const areasLimpas = (tab.areas || []).map(a => {
+        const copia = { ...a };
+        delete copia.preview;
+        delete copia.textosBrutos;
+        delete copia.textos;
+        return copia;
+      });
+      return {
+        nome: (tab.nome || "").trim(),
+        csv: (tab.csv || "").trim(),
+        teclaGatilho: tab.teclaGatilho || "F2",
+        teclaConclusao: tab.teclaConclusao || "F3",
+        pausarAhkAlvo: tab.pausarAhkAlvo || "none",
+        modoCaptura: tab.modoCaptura || "segundo_plano",
+        modoLoop: tab.modoLoop || "continuo",
+        acao: tab.acao || "pagedown",
+        pausa: Number(tab.pausa ?? 1.5),
+        esperaTopo: Number(tab.esperaTopo ?? 2.0),
+        minimizar: Boolean(tab.minimizar),
+        areas: areasLimpas
+      };
+    }
+
+    function tabTemAlteracoesNaoSalvas(tab) {
+      if (!tab) return false;
+      const proj = state.projetosSalvos.find(p => p.id === tab.projetoId);
+      if (!proj) {
+        if ((tab.areas || []).length > 0) return true;
+        const nome = (tab.nome || "").trim();
+        if (nome && !/^Leitura\s+\d+$/i.test(nome)) return true;
+        return false;
+      }
+      const atualNorm = normalizarTabComparacao(tab);
+      const salvoNorm = normalizarTabComparacao(proj.tabConfig || {});
+      salvoNorm.nome = (proj.nome || salvoNorm.nome || "").trim();
+      return JSON.stringify(atualNorm) !== JSON.stringify(salvoNorm);
+    }
+
+    function aplicarProjetosDeInicializacao(tabsSalvas, activeTabSalva) {
+      let projetoParaAutoExecutar = null;
+
+      if (Array.isArray(tabsSalvas) && tabsSalvas.length > 0) {
+        state.tabs = tabsSalvas;
+      }
+
+      state.projetosSalvos.forEach((proj, idx) => {
+        if (!proj.abrirAoIniciar && !proj.executarAoIniciar) return;
+
+        const cfgProj = clonarObjeto(proj.tabConfig || {});
+        cfgProj.nome = proj.nome;
+        cfgProj.projetoId = proj.id;
+
+        let existente = state.tabs.find(
+          t => t.projetoId === proj.id || t.nome.toLowerCase() === proj.nome.toLowerCase()
+        );
+
+        if (existente) {
+          Object.assign(existente, cfgProj, { id: existente.id });
+          if (proj.executarAoIniciar && !projetoParaAutoExecutar) {
+            projetoParaAutoExecutar = existente;
+          }
+        } else {
+          const novaTab = {
+            ...criarNovaTabObj(state.tabs.length + idx + 1),
+            ...cfgProj,
+            id: "tab_" + Date.now() + "_" + idx
+          };
+          state.tabs.push(novaTab);
+          if (proj.executarAoIniciar && !projetoParaAutoExecutar) {
+            projetoParaAutoExecutar = novaTab;
+          }
+        }
+      });
+
+      if (!state.tabs.length) {
+        state.tabs.push(criarNovaTabObj(1));
+      }
+
+      if (projetoParaAutoExecutar) {
+        state.activeTabId = projetoParaAutoExecutar.id;
+      } else if (activeTabSalva && state.tabs.some(t => t.id === activeTabSalva)) {
+        state.activeTabId = activeTabSalva;
+      } else {
+        state.activeTabId = state.tabs[0].id;
+      }
+
+      return projetoParaAutoExecutar;
+    }
+
+    async function inicializar() {
+      if (inicializado) return;
+      if (!window.pywebview || !window.pywebview.api) return;
+      inicializado = true;
+
+      let tabAutoExecutar = null;
+      try {
+        const cfg = await window.pywebview.api.carregar_config();
+        state.projetosSalvos = Array.isArray(cfg?.projetosSalvos) ? cfg.projetosSalvos : [];
+        state.tabs = [];
+        tabAutoExecutar = aplicarProjetosDeInicializacao(cfg?.tabs, cfg?.activeTabId);
+      } catch (e) {
+        state.tabs = [criarNovaTabObj(1)];
+        state.activeTabId = state.tabs[0].id;
+      }
+
+      renderizarTudo();
+
+      try {
+        await atualizarJanelas();
+      } catch (e) {}
+
+      try {
+        await atualizarScriptsAhk();
+      } catch (e) {}
+
+      try {
+        await salvarEstadoLocal();
+      } catch (e) {}
+
+      setInterval(pollStatus, 450);
+
+      document.addEventListener("click", () => {
+        document.getElementById("tabContextMenu").classList.remove("open");
+      });
+
+      if (tabAutoExecutar && Array.isArray(tabAutoExecutar.areas) && tabAutoExecutar.areas.length > 0) {
+        setTimeout(() => {
+          iniciarLoop();
+        }, 450);
+      }
+    }
+
+    async function atualizarJanelas() {
+      const detectadas = await window.pywebview.api.listar_janelas();
+      const mapa = new Map();
+      (detectadas || []).forEach(j => mapa.set(String(j.hwnd), j));
+
+      state.tabs.forEach(t => {
+        (t.areas || []).forEach(a => {
+          if (a.hwnd && a.winTitulo && !mapa.has(String(a.hwnd))) {
+            mapa.set(String(a.hwnd), { hwnd: a.hwnd, titulo: a.winTitulo });
+          }
+        });
+      });
+
+      state.janelas = Array.from(mapa.values()).sort((a, b) =>
+        (a.titulo || "").localeCompare(b.titulo || "", "pt-BR")
+      );
+
+      const sel = document.getElementById("selJanelaAlvo");
+      const valAtual = sel.value;
+      sel.innerHTML = '<option value="0">Detectar via WinSpy (Automático)</option>';
+      state.janelas.forEach(j => {
+        const opt = document.createElement("option");
+        opt.value = String(j.hwnd);
+        opt.textContent = j.titulo;
+        sel.appendChild(opt);
+      });
+      if ([...sel.options].some(o => o.value === valAtual)) {
+        sel.value = valAtual;
+      }
+    }
+
+    async function atualizarScriptsAhk() {
+      state.scriptsAhk = await window.pywebview.api.listar_scripts_ahk();
+      const tab = getActiveTab();
+      const sel = document.getElementById("selPausarAhk");
+      const salvo = tab?.pausarAhkAlvo || "none";
+
+      sel.innerHTML = `
+        <option value="none">Não pausar scripts AHK</option>
+        <option value="todos">Pausar qualquer script AHK em execução</option>
+      `;
+
+      const nomesAdicionados = new Set(["none", "todos"]);
+      (state.scriptsAhk || []).forEach(s => {
+        if (!nomesAdicionados.has(s.titulo)) {
+          const opt = document.createElement("option");
+          opt.value = s.titulo;
+          opt.textContent = `Pausar: ${s.titulo}`;
+          sel.appendChild(opt);
+          nomesAdicionados.add(s.titulo);
+        }
+      });
+
+      if (salvo && !nomesAdicionados.has(salvo)) {
+        const opt = document.createElement("option");
+        opt.value = salvo;
+        opt.textContent = `Pausar: ${salvo}`;
+        sel.appendChild(opt);
+      }
+      sel.value = salvo;
+    }
+
+    async function abrirWindowSpy() {
+      const res = await window.pywebview.api.abrir_window_spy();
+      if (!res || !res.ok) {
+        alert(res?.erro || "Não foi possível abrir o Window Spy.");
+      }
+    }
+
+    async function focarJanelaSelecionada() {
+      const sel = document.getElementById("selJanelaAlvo");
+      const hwnd = parseInt(sel.value || "0", 10);
+      const titulo = sel.options[sel.selectedIndex]?.textContent || "";
+      if (!hwnd) return;
+      await window.pywebview.api.focar_janela_teste(hwnd, titulo);
+    }
+
+    async function focarJanelaColuna(idx, ev) {
+      ev.stopPropagation();
+      const tab = getActiveTab();
+      const col = tab.areas[idx];
+      if (!col) return;
+      await window.pywebview.api.focar_janela_teste(col.hwnd || 0, col.winTitulo || "");
+    }
+
+    async function testarLeituraColuna(idx, ev) {
+      if (ev) ev.stopPropagation();
+      const tab = getActiveTab();
+      const col = tab?.areas[idx];
+      if (!col) return;
+
+      const res = await window.pywebview.api.testar_leitura_coluna(col, tab.modoCaptura || "segundo_plano");
+      if (!res || !res.ok) {
+        alert(res?.erro || "Falha ao ler coluna.");
+        return;
+      }
+
+      col.preview = res.preview || col.preview;
+      col.textosBrutos = res.textosBrutos || [];
+      col.textos = res.textos || [];
+      state.selectedColIdx = idx;
+
+      await sincronizarCsvAtual();
+      renderizarTudo();
+      mostrarToast(`${col.nome}: ${col.textos.length} linha(s) lida(s).`);
+    }
+
+    async function salvarEstadoLocal() {
+      if (!window.pywebview || !window.pywebview.api) return;
+      const res = await window.pywebview.api.salvar_config({
+        tabs: state.tabs,
+        activeTabId: state.activeTabId,
+        projetosSalvos: state.projetosSalvos
+      });
+      if (res && res.ok === false) {
+        alert(res.erro || "Não foi possível salvar a configuração.");
+      }
+    }
+
+    function atualizarDescricoesLoop(tab) {
+      if (!tab) return;
+      const cap = tab.modoCaptura || "segundo_plano";
+      const loop = tab.modoLoop || "continuo";
+      const acao = tab.acao || "pagedown";
+
+      document.getElementById("descModoCaptura").textContent =
+        DESCRICOES_LOOP.modoCaptura[cap] || "";
+      document.getElementById("descModoLoop").textContent =
+        DESCRICOES_LOOP.modoLoop[loop] || "";
+      document.getElementById("descAcao").textContent =
+        DESCRICOES_LOOP.acao[acao] || "";
+    }
+
+    function atualizarResumoFluxoAhk(tab) {
+      const el = document.getElementById("resumoFluxoAhk");
+      if (!el || !tab) return;
+
+      const gatilho = tab.teclaGatilho || "F2";
+      const conclusao = tab.teclaConclusao || "none";
+      const pausaAlvo = tab.pausarAhkAlvo || "none";
+
+      const inicioTxt =
+        gatilho === "none"
+          ? `Ao clicar em <code>Iniciar Loop</code>`
+          : `Ao apertar <code>${escaparHtml(gatilho)}</code> (ou o AHK enviar)`;
+
+      let acaoPausaTxt = "";
+      if (pausaAlvo === "todos") {
+        acaoPausaTxt = ", pausando todas as instâncias AHK em execução";
+      } else if (pausaAlvo !== "none") {
+        acaoPausaTxt = `, pausando o script <code>${escaparHtml(pausaAlvo)}</code>`;
+      }
+
+      let fimTxt = "";
+      if (pausaAlvo !== "none" && conclusao !== "none") {
+        fimTxt = `, despausa o AHK e envia o sinal de <code>${escaparHtml(conclusao)}</code>.`;
+      } else if (pausaAlvo !== "none" && conclusao === "none") {
+        fimTxt = ` e despausa o AHK automaticamente ao concluir (sem precisar enviar tecla).`;
+      } else if (pausaAlvo === "none" && conclusao !== "none") {
+        fimTxt = ` e envia o sinal de <code>${escaparHtml(conclusao)}</code>.`;
+      } else {
+        fimTxt = ` e finaliza a gravação do CSV.`;
+      }
+
+      el.innerHTML = `${inicioTxt} o sistema vai dar início${acaoPausaTxt}, ler as colunas, salvar o CSV${fimTxt}`;
+    }
+
+    function abrirMenuContextoAba(ev, tabId) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      state.contextTabId = tabId;
+      state.activeTabId = tabId;
+      state.selectedColIdx = 0;
+      renderizarTudo();
+
+      const tab = state.tabs.find(t => t.id === tabId);
+      const menu = document.getElementById("tabContextMenu");
+      document.getElementById("ctxMenuHeader").textContent = tab ? tab.nome : "Aba";
+
+      menu.style.left = Math.min(window.innerWidth - 195, ev.clientX) + "px";
+      menu.style.top = Math.min(window.innerHeight - 145, ev.clientY) + "px";
+      menu.classList.add("open");
+    }
+
+    function acaoMenuContexto(acao) {
+      document.getElementById("tabContextMenu").classList.remove("open");
+      const tabId = state.contextTabId || state.activeTabId;
+      const tab = state.tabs.find(t => t.id === tabId);
+      if (!tab) return;
+
+      if (acao === "renomear") {
+        state.renamingTabId = tab.id;
+        renderizarTabs();
+        setTimeout(() => {
+          const inp = document.getElementById("inpRenameTab_" + tab.id);
+          if (inp) {
+            inp.focus();
+            inp.select();
+          }
+        }, 30);
+      } else if (acao === "salvar") {
+        salvarAbaDiretoComoProjeto(tab);
+      } else if (acao === "fechar") {
+        solicitarFecharAba(tab.id);
+      }
+    }
+
+    async function confirmarRenomearAba(tabId, novoNomeRaw) {
+      state.renamingTabId = null;
+      const tab = state.tabs.find(t => t.id === tabId);
+      if (!tab) {
+        renderizarTabs();
+        return;
+      }
+      const novoNome = (novoNomeRaw || "").trim();
+      if (novoNome) {
+        tab.nome = novoNome;
+      }
+      renderizarTudo();
+      await salvarEstadoLocal();
+    }
+
+    async function salvarAbaDiretoComoProjeto(tab, abrirAoIniciar = true, executarAoIniciar = false) {
+      if (!tab) return;
+      const nomeEscolhido = (tab.nome || "Leitura 1").trim();
+      const snapshot = clonarObjeto(tab);
+      snapshot.nome = nomeEscolhido;
+
+      let proj = state.projetosSalvos.find(p => p.id === tab.projetoId);
+      if (!proj) {
+        proj = state.projetosSalvos.find(
+          p => p.nome.toLowerCase() === nomeEscolhido.toLowerCase()
+        );
+      }
+
+      if (executarAoIniciar) {
+        state.projetosSalvos.forEach(p => {
+          p.executarAoIniciar = false;
+        });
+      }
+
+      if (proj) {
+        proj.nome = nomeEscolhido;
+        proj.tabConfig = snapshot;
+        if (executarAoIniciar) {
+          proj.executarAoIniciar = true;
+          proj.abrirAoIniciar = true;
+        }
+        tab.projetoId = proj.id;
+      } else {
+        const novoId = "proj_" + Date.now();
+        state.projetosSalvos.push({
+          id: novoId,
+          nome: nomeEscolhido,
+          abrirAoIniciar: Boolean(abrirAoIniciar || executarAoIniciar),
+          executarAoIniciar: Boolean(executarAoIniciar),
+          tabConfig: snapshot
+        });
+        tab.projetoId = novoId;
+      }
+
+      renderizarTudo();
+      await salvarEstadoLocal();
+      acionarAnimacaoSalvar(tab.id);
+      mostrarToast(`Projeto "${nomeEscolhido}" salvo.`);
+    }
+
+    function solicitarFecharAba(tabId) {
+      const tab = state.tabs.find(t => t.id === tabId);
+      if (!tab) return;
+
+      if (tabTemAlteracoesNaoSalvas(tab)) {
+        state.modoModalSaida = "tab";
+        state.tabIdFecharPendente = tabId;
+        document.getElementById("tituloModalSaida").textContent = `Fechar "${tab.nome}"`;
+        document.getElementById("textoModalSaida").textContent =
+          `A aba "${tab.nome}" possui dados não salvos. Deseja salvar antes de fechar?`;
+        document.getElementById("inpNomeSalvarAoSair").value = tab.nome;
+        document.getElementById("chkAbrirSalvarAoSair").checked = true;
+        document.getElementById("modalConfirmarSaida").classList.add("open");
+        return;
+      }
+
+      executarFechamentoAba(tabId);
+    }
+
+    async function executarFechamentoAba(tabId) {
+      state.tabs = state.tabs.filter(x => x.id !== tabId);
+      if (!state.tabs.length) {
+        const nova = criarNovaTabObj(1);
+        state.tabs = [nova];
+        state.activeTabId = nova.id;
+      } else if (state.activeTabId === tabId) {
+        state.activeTabId = state.tabs[0].id;
+      }
+      state.selectedColIdx = 0;
+      renderizarTudo();
+      await salvarEstadoLocal();
+    }
+
+    function renderizarTabs() {
+      const bar = document.getElementById("tabsBar");
+      bar.innerHTML = "";
+
+      const leftGroup = document.createElement("div");
+      leftGroup.className = "tabs-left";
+
+      state.tabs.forEach(t => {
+        const btn = document.createElement("div");
+        let cls = "tab-btn" + (t.id === state.activeTabId ? " active" : "");
+        if (state.newlyCreatedTabId === t.id) cls += " anim-new-tab";
+        if (state.savedTabId === t.id) cls += " anim-saved";
+        btn.className = cls;
+        btn.title = "Clique com o botão direito para Renomear, Salvar ou Fechar";
+        btn.oncontextmenu = (e) => abrirMenuContextoAba(e, t.id);
+
+        if (state.renamingTabId === t.id) {
+          const inp = document.createElement("input");
+          inp.type = "text";
+          inp.id = "inpRenameTab_" + t.id;
+          inp.className = "tab-rename-input";
+          inp.value = t.nome;
+          inp.onclick = (e) => e.stopPropagation();
+          inp.onkeydown = (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              confirmarRenomearAba(t.id, inp.value);
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              state.renamingTabId = null;
+              renderizarTabs();
+            }
+          };
+          inp.onblur = () => confirmarRenomearAba(t.id, inp.value);
+          btn.appendChild(inp);
+        } else {
+          btn.onclick = async () => {
+            state.activeTabId = t.id;
+            state.selectedColIdx = 0;
+            renderizarTudo();
+            await salvarEstadoLocal();
+          };
+          const span = document.createElement("span");
+          const tagKey = t.teclaGatilho && t.teclaGatilho !== "none" ? ` [${t.teclaGatilho}]` : "";
+          span.textContent = t.nome + tagKey;
+          btn.appendChild(span);
+
+          if (tabTemAlteracoesNaoSalvas(t)) {
+            const dot = document.createElement("span");
+            dot.className = "unsaved-dot";
+            dot.title = "Alterações não salvas";
+            btn.appendChild(dot);
+          }
+
+          const close = document.createElement("span");
+          close.className = "tab-close-box";
+          close.title = "Fechar aba";
+          close.innerHTML = `<svg viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+          close.onclick = (e) => {
+            e.stopPropagation();
+            solicitarFecharAba(t.id);
+          };
+          btn.appendChild(close);
+        }
+
+        leftGroup.appendChild(btn);
+      });
+
+      const addBtn = document.createElement("button");
+      addBtn.className = "btn-ghost btn-inline-icon";
+      addBtn.innerHTML = `<span class="sq-icon"><svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></span><span>Nova Leitura</span>`;
+      addBtn.onclick = async () => {
+        const nova = criarNovaTabObj(state.tabs.length + 1);
+        state.tabs.push(nova);
+        state.activeTabId = nova.id;
+        state.newlyCreatedTabId = nova.id;
+        state.selectedColIdx = 0;
+        renderizarTudo();
+        await salvarEstadoLocal();
+        setTimeout(() => {
+          state.newlyCreatedTabId = null;
+        }, 500);
+      };
+      leftGroup.appendChild(addBtn);
+
+      const rightGroup = document.createElement("div");
+      rightGroup.className = "tabs-right";
+
+      const btnSalvarProj = document.createElement("button");
+      btnSalvarProj.className = "btn-project-save btn-inline-icon";
+      btnSalvarProj.innerHTML = `<span class="sq-icon"><svg viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg></span><span>Salvar Projeto</span>`;
+      btnSalvarProj.onclick = () => abrirModalProjetos(true);
+      rightGroup.appendChild(btnSalvarProj);
+
+      const btnCarregarProj = document.createElement("button");
+      btnCarregarProj.className = "btn-project-load btn-inline-icon";
+      btnCarregarProj.innerHTML = `<span class="sq-icon"><svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></span><span>Projetos Salvos (${state.projetosSalvos.length})</span>`;
+      btnCarregarProj.onclick = () => abrirModalProjetos(false);
+      rightGroup.appendChild(btnCarregarProj);
+
+      bar.appendChild(leftGroup);
+      bar.appendChild(rightGroup);
+    }
+
+    function abrirModalEditarColuna(idx, ev) {
+      if (ev) ev.stopPropagation();
+      const tab = getActiveTab();
+      const col = tab?.areas[idx];
+      if (!col) return;
+
+      state.editingColIdx = idx;
+      document.getElementById("tituloModalEditarColuna").textContent =
+        `Editar Função — Coluna ${idx + 1}: ${col.nome}`;
+      document.getElementById("editColNome").value = col.nome || "";
+      document.getElementById("editColTipo").value = col.tipoLeitura || "padrao";
+      document.getElementById("editColFiltro").value = col.filtro || "";
+      document.getElementById("editColManter").checked = col.manterSemPadrao !== false;
+      document.getElementById("editColX1").value = col.left || 0;
+      document.getElementById("editColY1").value = col.top || 0;
+      document.getElementById("editColX2").value = col.right || 0;
+      document.getElementById("editColY2").value = col.bottom || 0;
+
+      const selJan = document.getElementById("editColJanela");
+      selJan.innerHTML = `<option value="${col.hwnd || 0}">${escaparHtml(col.winTitulo || "Janela vinculada")}</option>`;
+      state.janelas.forEach(j => {
+        if (String(j.hwnd) !== String(col.hwnd)) {
+          const opt = document.createElement("option");
+          opt.value = String(j.hwnd);
+          opt.textContent = j.titulo;
+          selJan.appendChild(opt);
+        }
+      });
+
+      document.getElementById("modalEditarColuna").classList.add("open");
+    }
+
+    function fecharModalEditarColuna(ev) {
+      if (ev.target.id === "modalEditarColuna") {
+        document.getElementById("modalEditarColuna").classList.remove("open");
+      }
+    }
+
+    async function remarcarColunaEditada() {
+      const idx = state.editingColIdx;
+      const tab = getActiveTab();
+      const col = tab?.areas[idx];
+      if (!col) return;
+
+      const selJan = document.getElementById("editColJanela");
+      const hwnd = parseInt(selJan.value || "0", 10);
+      const titulo = selJan.options[selJan.selectedIndex]?.textContent || "";
+      const tipoLeitura = document.getElementById("editColTipo").value || "padrao";
+      const filtro = document.getElementById("editColFiltro").value.trim();
+      const manter = document.getElementById("editColManter").checked;
+      const modoCaptura = tab.modoCaptura || "segundo_plano";
+
+      mostrarToast("WinSpy AHK ativo: arraste sobre a coluna desejada (ESC cancela).");
+      const res = await window.pywebview.api.selecionar_com_ahk(hwnd, titulo, filtro, manter, tipoLeitura, modoCaptura);
+      if (!res || !res.ok) {
+        if (res && res.erro) alert(res.erro);
+        return;
+      }
+
+      if (res.hwnd && !state.janelas.some(j => String(j.hwnd) === String(res.hwnd))) {
+        state.janelas.push({ hwnd: res.hwnd, titulo: res.winTitulo });
+        await atualizarJanelas();
+      }
+
+      if (res.hwnd) {
+        col.hwnd = res.hwnd;
+        col.winTitulo = res.winTitulo || col.winTitulo;
+        if (![...selJan.options].some(o => o.value === String(res.hwnd))) {
+          const opt = document.createElement("option");
+          opt.value = String(res.hwnd);
+          opt.textContent = res.winTitulo;
+          selJan.appendChild(opt);
+        }
+        selJan.value = String(res.hwnd);
+      }
+
+      document.getElementById("editColX1").value = res.left;
+      document.getElementById("editColY1").value = res.top;
+      document.getElementById("editColX2").value = res.right;
+      document.getElementById("editColY2").value = res.bottom;
+
+      col.ctrlHwnd = res.ctrlHwnd || 0;
+      col.classNN = res.classNN || "";
+      col.ahkClass = res.ahkClass || "";
+      col.preview = res.preview || col.preview;
+      col.relLeft = res.relLeft;
+      col.relTop = res.relTop;
+      col.relRight = res.relRight;
+      col.relBottom = res.relBottom;
+      col.clientLeft = res.clientLeft;
+      col.clientTop = res.clientTop;
+      col.clientRight = res.clientRight;
+      col.clientBottom = res.clientBottom;
+      col.textosBrutos = res.textosBrutos || col.textosBrutos;
+      col.textos = res.textos || col.textos;
+
+      mostrarToast("Nova área WinSpy capturada. Clique em Salvar Alterações.");
+    }
+
+    async function salvarEdicaoColuna() {
+      const idx = state.editingColIdx;
+      const tab = getActiveTab();
+      const col = tab?.areas[idx];
+      if (!col) return;
+
+      const selJan = document.getElementById("editColJanela");
+      col.nome = document.getElementById("editColNome").value.trim() || `Coluna ${idx + 1}`;
+      col.hwnd = parseInt(selJan.value || "0", 10);
+      col.winTitulo = selJan.options[selJan.selectedIndex]?.textContent || col.winTitulo;
+      col.tipoLeitura = document.getElementById("editColTipo").value;
+      col.filtro = document.getElementById("editColFiltro").value.trim();
+      col.manterSemPadrao = document.getElementById("editColManter").checked;
+      col.left = parseInt(document.getElementById("editColX1").value, 10) || 0;
+      col.top = parseInt(document.getElementById("editColY1").value, 10) || 0;
+      col.right = parseInt(document.getElementById("editColX2").value, 10) || 0;
+      col.bottom = parseInt(document.getElementById("editColY2").value, 10) || 0;
+
+      const brutos = col.textosBrutos && col.textosBrutos.length ? col.textosBrutos : (col.textos || []);
+      col.textos = await window.pywebview.api.aplicar_filtro_preview(brutos, col.filtro, col.manterSemPadrao);
+
+      document.getElementById("modalEditarColuna").classList.remove("open");
+      await sincronizarCsvAtual();
+      renderizarTudo();
+      await salvarEstadoLocal();
+      mostrarToast(`Coluna "${col.nome}" atualizada.`);
+    }
+
+    function abrirModalConfirmacaoSaidaApp(motivo) {
+      const tab = getActiveTab();
+      state.modoModalSaida = "app";
+      state.tabIdFecharPendente = null;
+
+      if (motivo === "sem_projetos") {
+        document.getElementById("tituloModalSaida").textContent = "Nenhum Projeto Salvo";
+        document.getElementById("textoModalSaida").textContent =
+          "Você ainda não possui nenhum projeto salvo. Deseja salvar a configuração atual antes de fechar o aplicativo?";
+      } else {
+        document.getElementById("tituloModalSaida").textContent = "Alterações Não Salvas";
+        document.getElementById("textoModalSaida").textContent =
+          "Existem dados ou alterações que ainda não foram salvos. Deseja salvar antes de fechar? Caso contrário, os dados não salvos serão excluídos.";
+      }
+
+      document.getElementById("inpNomeSalvarAoSair").value = tab?.nome || "Leitura 1";
+      document.getElementById("chkAbrirSalvarAoSair").checked = true;
+      document.getElementById("modalConfirmarSaida").classList.add("open");
+    }
+
+    function fecharModalSaida() {
+      document.getElementById("modalConfirmarSaida").classList.remove("open");
+      state.tabIdFecharPendente = null;
+    }
+
+    async function executarSaidaSemSalvar() {
+      document.getElementById("modalConfirmarSaida").classList.remove("open");
+      if (state.modoModalSaida === "tab" && state.tabIdFecharPendente) {
+        const idFechar = state.tabIdFecharPendente;
+        state.tabIdFecharPendente = null;
+        await executarFechamentoAba(idFechar);
+        return;
+      }
+
+      await window.pywebview.api.confirmar_fechamento(state.projetosSalvos);
+    }
+
+    async function executarSalvarESair() {
+      const nomeEscolhido = document.getElementById("inpNomeSalvarAoSair").value.trim() || "Leitura 1";
+      const abrirAoIniciar = document.getElementById("chkAbrirSalvarAoSair").checked;
+      document.getElementById("modalConfirmarSaida").classList.remove("open");
+
+      if (state.modoModalSaida === "tab" && state.tabIdFecharPendente) {
+        const idFechar = state.tabIdFecharPendente;
+        state.tabIdFecharPendente = null;
+        const tabAlvo = state.tabs.find(t => t.id === idFechar);
+        if (tabAlvo) {
+          tabAlvo.nome = nomeEscolhido;
+          await salvarAbaDiretoComoProjeto(tabAlvo, abrirAoIniciar, false);
+        }
+        await executarFechamentoAba(idFechar);
+        return;
+      }
+
+      const ativa = getActiveTab();
+      if (ativa) {
+        ativa.nome = nomeEscolhido;
+        await salvarAbaDiretoComoProjeto(ativa, abrirAoIniciar, false);
+      }
+
+      for (const t of state.tabs) {
+        if (t.id !== ativa?.id && tabTemAlteracoesNaoSalvas(t)) {
+          await salvarAbaDiretoComoProjeto(t, abrirAoIniciar, false);
+        }
+      }
+
+      await window.pywebview.api.confirmar_fechamento(state.projetosSalvos);
+    }
+
+    function abrirModalProjetos(focarInput = false) {
+      const tab = getActiveTab();
+      const inp = document.getElementById("inpNomeProjetoSalvar");
+      inp.value = tab?.nome || "";
+      document.getElementById("chkNovoProjAbrir").checked = true;
+      document.getElementById("chkNovoProjExecutar").checked = false;
+      renderizarListaProjetosSalvos();
+      document.getElementById("modalProjetos").classList.add("open");
+      if (focarInput) {
+        setTimeout(() => {
+          inp.focus();
+          inp.select();
+        }, 60);
+      }
+    }
+
+    function fecharModalProjetos(ev) {
+      if (ev.target.id === "modalProjetos") {
+        document.getElementById("modalProjetos").classList.remove("open");
+      }
+    }
+
+    async function salvarProjetoAtual() {
+      const tab = getActiveTab();
+      if (!tab) return;
+      const nome = document.getElementById("inpNomeProjetoSalvar").value.trim();
+      if (!nome) {
+        alert("Digite um nome para o projeto antes de salvar.");
+        return;
+      }
+
+      const abrirAoIniciar = document.getElementById("chkNovoProjAbrir").checked;
+      const executarAoIniciar = document.getElementById("chkNovoProjExecutar").checked;
+
+      if (executarAoIniciar) {
+        state.projetosSalvos.forEach(p => {
+          p.executarAoIniciar = false;
+        });
+      }
+
+      const snapshot = clonarObjeto(tab);
+      snapshot.nome = nome;
+
+      const existente = state.projetosSalvos.find(
+        p => p.nome.toLowerCase() === nome.toLowerCase()
+      );
+
+      if (existente) {
+        existente.nome = nome;
+        existente.abrirAoIniciar = abrirAoIniciar || executarAoIniciar;
+        existente.executarAoIniciar = executarAoIniciar;
+        existente.tabConfig = snapshot;
+        tab.projetoId = existente.id;
+        tab.nome = nome;
+      } else {
+        const novoId = "proj_" + Date.now();
+        state.projetosSalvos.push({
+          id: novoId,
+          nome: nome,
+          abrirAoIniciar: abrirAoIniciar || executarAoIniciar,
+          executarAoIniciar: executarAoIniciar,
+          tabConfig: snapshot
+        });
+        tab.projetoId = novoId;
+        tab.nome = nome;
+      }
+
+      renderizarListaProjetosSalvos();
+      renderizarTudo();
+      await salvarEstadoLocal();
+      acionarAnimacaoSalvar(tab.id);
+      mostrarToast(`Projeto "${nome}" salvo.`);
+    }
+
+    async function carregarProjetoNaAba(projId) {
+      const proj = state.projetosSalvos.find(p => p.id === projId);
+      if (!proj) return;
+
+      const cfgProj = clonarObjeto(proj.tabConfig || {});
+      cfgProj.nome = proj.nome;
+      cfgProj.projetoId = proj.id;
+
+      let tabAlvo = state.tabs.find(
+        t => t.projetoId === proj.id || t.nome.toLowerCase() === proj.nome.toLowerCase()
+      );
+
+      if (tabAlvo) {
+        const idPreservado = tabAlvo.id;
+        Object.assign(tabAlvo, cfgProj, { id: idPreservado });
+      } else {
+        tabAlvo = {
+          ...criarNovaTabObj(state.tabs.length + 1),
+          ...cfgProj,
+          id: "tab_" + Date.now()
+        };
+        state.tabs.push(tabAlvo);
+      }
+
+      state.activeTabId = tabAlvo.id;
+      state.newlyCreatedTabId = tabAlvo.id;
+      state.selectedColIdx = 0;
+      document.getElementById("modalProjetos").classList.remove("open");
+      await atualizarJanelas();
+      renderizarTudo();
+      await salvarEstadoLocal();
+      setTimeout(() => {
+        state.newlyCreatedTabId = null;
+      }, 500);
+    }
+
+    async function atualizarProjetoComAbaAtual(projId) {
+      const proj = state.projetosSalvos.find(p => p.id === projId);
+      const tab = getActiveTab();
+      if (!proj || !tab) return;
+
+      const snapshot = clonarObjeto(tab);
+      snapshot.nome = proj.nome;
+      proj.tabConfig = snapshot;
+      tab.projetoId = proj.id;
+      tab.nome = proj.nome;
+
+      renderizarListaProjetosSalvos();
+      renderizarTudo();
+      await salvarEstadoLocal();
+      acionarAnimacaoSalvar(tab.id);
+      mostrarToast(`Projeto "${proj.nome}" atualizado.`);
+    }
+
+    async function alternarFlagProjeto(projId, campo, valor) {
+      const proj = state.projetosSalvos.find(p => p.id === projId);
+      if (!proj) return;
+
+      if (campo === "executarAoIniciar") {
+        if (valor) {
+          state.projetosSalvos.forEach(p => {
+            p.executarAoIniciar = false;
+          });
+          proj.executarAoIniciar = true;
+          proj.abrirAoIniciar = true;
+        } else {
+          proj.executarAoIniciar = false;
+        }
+      } else if (campo === "abrirAoIniciar") {
+        proj.abrirAoIniciar = valor;
+        if (!valor) {
+          proj.executarAoIniciar = false;
+        }
+      }
+
+      renderizarListaProjetosSalvos();
+      await salvarEstadoLocal();
+    }
+
+    async function excluirProjetoSalvo(projId) {
+      state.projetosSalvos = state.projetosSalvos.filter(p => p.id !== projId);
+      state.tabs.forEach(t => {
+        if (t.projetoId === projId) t.projetoId = null;
+      });
+      renderizarListaProjetosSalvos();
+      renderizarTabs();
+      await salvarEstadoLocal();
+    }
+
+    function renderizarListaProjetosSalvos() {
+      const listaEl = document.getElementById("listaProjetosSalvos");
+      if (!state.projetosSalvos.length) {
+        listaEl.innerHTML = '<div class="empty-state">Nenhum projeto salvo ainda. Configure suas colunas acima e clique em "Salvar Projeto".</div>';
+        return;
+      }
+
+      listaEl.innerHTML = "";
+      state.projetosSalvos.forEach(proj => {
+        const tc = proj.tabConfig || {};
+        const qtdCols = Array.isArray(tc.areas) ? tc.areas.length : 0;
+        const gatilho = tc.teclaGatilho && tc.teclaGatilho !== "none" ? tc.teclaGatilho : "Sem atalho";
+
+        const item = document.createElement("div");
+        item.className = "saved-project-item" + (proj.executarAoIniciar ? " auto-run" : "");
+
+        item.innerHTML = `
+          <div class="saved-project-header">
+            <div>
+              <span class="saved-project-title">${escaparHtml(proj.nome)}</span>
+              ${proj.abrirAoIniciar ? '<span class="badge-pill">Abre ao iniciar</span>' : ""}
+              ${proj.executarAoIniciar ? '<span class="badge-pill auto-badge">Executa ao iniciar</span>' : ""}
+              <div class="saved-project-meta" style="margin-top:3px;">
+                ${qtdCols} coluna(s) • CSV: ${escaparHtml(tc.csv || "dados_extraidos.csv")} • Gatilho: ${escaparHtml(gatilho)}
+              </div>
+            </div>
+            <div class="row-inline">
+              <button class="btn-start" style="padding: 6px 11px; font-size: 0.76rem;" onclick="carregarProjetoNaAba('${proj.id}')">Carregar</button>
+              <button class="btn-ghost" title="Sobrescrever este projeto com as coordenadas/configurações da aba atual" onclick="atualizarProjetoComAbaAtual('${proj.id}')">Atualizar</button>
+              <button class="btn-stop" style="padding: 6px 11px; font-size: 0.76rem;" onclick="excluirProjetoSalvo('${proj.id}')">Excluir</button>
+            </div>
+          </div>
+          <div class="saved-project-checks">
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                ${proj.abrirAoIniciar ? "checked" : ""}
+                onchange="alternarFlagProjeto('${proj.id}', 'abrirAoIniciar', this.checked)"
+              />
+              <span>Sempre abrir ao iniciar o aplicativo</span>
+            </label>
+            <label class="checkbox-row">
+              <input
+                type="checkbox"
+                ${proj.executarAoIniciar ? "checked" : ""}
+                onchange="alternarFlagProjeto('${proj.id}', 'executarAoIniciar', this.checked)"
+              />
+              <span>Executar junto com o aplicativo</span>
+            </label>
+          </div>
+        `;
+        listaEl.appendChild(item);
+      });
+    }
+
+    async function atualizarConfigTab() {
+      const tab = getActiveTab();
+      if (!tab) return;
+      tab.csv = document.getElementById("inpCsv").value.trim() || "dados_extraidos.csv";
+      tab.teclaGatilho = document.getElementById("selTeclaGatilho").value;
+      tab.teclaConclusao = document.getElementById("selTeclaConclusao").value;
+      tab.pausarAhkAlvo = document.getElementById("selPausarAhk").value;
+      tab.modoCaptura = document.getElementById("selModoCaptura").value;
+      tab.modoLoop = document.getElementById("selModoLoop").value;
+      tab.acao = document.getElementById("selAcao").value;
+      tab.pausa = parseFloat(document.getElementById("inpPausa").value) || 1.5;
+      tab.esperaTopo = parseFloat(document.getElementById("inpEsperaTopo").value) || 2.0;
+      tab.minimizar = document.getElementById("chkMinimizar").checked;
+
+      atualizarResumoFluxoAhk(tab);
+      atualizarDescricoesLoop(tab);
+      renderizarTabs();
+      await salvarEstadoLocal();
+    }
+
+    async function marcarComAhk() {
+      const btn = document.getElementById("btnMarcarWinSpy");
+      try {
+        if (!window.pywebview || !window.pywebview.api) {
+          alert("Aguardando conexão com o motor Python. Tente novamente em 1 segundo.");
+          return;
+        }
+
+        const tab = getActiveTab();
+        if (!Array.isArray(tab.areas)) tab.areas = [];
+
+        if (btn) btn.disabled = true;
+        mostrarToast("WinSpy AHK ativo: arraste sobre a coluna desejada (ESC cancela).");
+
+        const sel = document.getElementById("selJanelaAlvo");
+        const hwnd = parseInt(sel.value || "0", 10);
+        const titulo = hwnd ? (sel.options[sel.selectedIndex]?.textContent || "") : "";
+        const tipoLeitura = document.getElementById("selTipoLeituraNovo").value || "padrao";
+        const filtro = document.getElementById("inpFiltroNovo").value.trim();
+        const manterSemPadrao = document.getElementById("chkManterSemPadraoNovo").checked;
+        const nomeInput = document.getElementById("inpNomeColuna").value.trim();
+        const modoCaptura = tab.modoCaptura || "segundo_plano";
+
+        const res = await window.pywebview.api.selecionar_com_ahk(hwnd, titulo, filtro, manterSemPadrao, tipoLeitura, modoCaptura);
+        if (!res || !res.ok) {
+          if (res && res.erro) alert(res.erro);
+          return;
+        }
+
+        if (res.aviso) {
+          mostrarToast(res.aviso);
+        }
+
+        if (res.hwnd && !state.janelas.some(j => String(j.hwnd) === String(res.hwnd))) {
+          state.janelas.push({ hwnd: res.hwnd, titulo: res.winTitulo });
+          await atualizarJanelas();
+        }
+
+        const nomeCol = nomeInput || `Coluna ${tab.areas.length + 1}`;
+        tab.areas.push({
+          nome: nomeCol,
+          hwnd: res.hwnd || 0,
+          ctrlHwnd: res.ctrlHwnd || 0,
+          classNN: res.classNN || "",
+          ahkClass: res.ahkClass || "",
+          winTitulo: res.winTitulo || "",
+          tipoLeitura: tipoLeitura,
+          left: res.left,
+          top: res.top,
+          right: res.right,
+          bottom: res.bottom,
+          relLeft: res.relLeft,
+          relTop: res.relTop,
+          relRight: res.relRight,
+          relBottom: res.relBottom,
+          clientLeft: res.clientLeft,
+          clientTop: res.clientTop,
+          clientRight: res.clientRight,
+          clientBottom: res.clientBottom,
+          preview: res.preview || "",
+          filtro: filtro,
+          manterSemPadrao: manterSemPadrao,
+          textosBrutos: res.textosBrutos || [],
+          textos: res.textos || []
+        });
+
+        document.getElementById("inpNomeColuna").value = "";
+        state.selectedColIdx = tab.areas.length - 1;
+        await sincronizarCsvAtual();
+        renderizarTudo();
+        await salvarEstadoLocal();
+      } catch (err) {
+        alert("Erro ao selecionar área com WinSpy: " + (err?.message || err));
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function atualizarFiltroColuna(idx, novoFiltro, novoManter) {
+      const tab = getActiveTab();
+      const col = tab.areas[idx];
+      if (!col) return;
+      col.filtro = novoFiltro;
+      col.manterSemPadrao = novoManter;
+
+      const brutos = col.textosBrutos && col.textosBrutos.length ? col.textosBrutos : (col.textos || []);
+      if (!col.textosBrutos || !col.textosBrutos.length) {
+        col.textosBrutos = [...brutos];
+      }
+      col.textos = await window.pywebview.api.aplicar_filtro_preview(brutos, novoFiltro, novoManter);
+      await sincronizarCsvAtual();
+      renderizarTabs();
+      renderizarDadosExtraidos();
+      await salvarEstadoLocal();
+    }
+
+    async function sincronizarCsvAtual() {
+      const tab = getActiveTab();
+      const mapaFiltrado = {};
+      const mapaBruto = {};
+      tab.areas.forEach((a, i) => {
+        mapaFiltrado[String(i)] = a.textos || [];
+        mapaBruto[String(i)] = a.textosBrutos || a.textos || [];
+      });
+      await window.pywebview.api.sincronizar_csv_tab(tab.id, tab.csv, tab.areas, mapaFiltrado, mapaBruto);
+    }
+
+    function renderizarAreas() {
+      const tab = getActiveTab();
+      const container = document.getElementById("areasContainer");
+      document.getElementById("tituloColunas").textContent =
+        `Colunas Configuradas & Prévia do Recorte (${tab.areas.length})`;
+
+      if (!tab.areas.length) {
+        container.innerHTML = '<div class="empty-state" style="grid-column: 1 / -1;">Nenhuma coluna marcada nesta leitura. Clique em "Marcar Área com WinSpy (AHK)" ao lado.</div>';
+        return;
+      }
+
+      if (state.selectedColIdx >= tab.areas.length) {
+        state.selectedColIdx = 0;
+      }
+
+      container.innerHTML = "";
+      tab.areas.forEach((col, idx) => {
+        const card = document.createElement("div");
+        card.className = "area-card" + (idx === state.selectedColIdx ? " selected" : "");
+        card.onclick = () => {
+          state.selectedColIdx = idx;
+          renderizarAreas();
+          renderizarDadosExtraidos();
+        };
+
+        const w = Math.max(1, (col.right || 0) - (col.left || 0));
+        const h = Math.max(1, (col.bottom || 0) - (col.top || 0));
+        const tipoLabel = ROTULOS_TIPO_LEITURA[col.tipoLeitura || "padrao"] || "Padrão";
+        const ctrlTag = col.classNN ? ` • ${col.classNN}` : "";
+        const qtdLinhasCol = (col.textos || []).length;
+
+        const optionsHtml = [
+          `<option value="${col.hwnd || 0}">${escaparHtml(col.winTitulo || "Janela vinculada")}</option>`,
+          ...state.janelas
+            .filter(j => String(j.hwnd) !== String(col.hwnd))
+            .map(j => `<option value="${j.hwnd}">${escaparHtml(j.titulo)}</option>`)
+        ].join("");
+
+        card.innerHTML = `
+          <div class="area-top">
+            <span class="area-title">${idx + 1}. ${escaparHtml(col.nome)}</span>
+            <div class="row-inline">
+              <button class="btn-ghost" style="padding: 5px 8px; font-size: 0.74rem;" title="Capturar e ler esta coluna agora (respeita 2º plano)" onclick="testarLeituraColuna(${idx}, event)">Ler Agora</button>
+              <button class="btn-ghost btn-inline-icon" style="padding: 5px 8px; font-size: 0.74rem;" title="Editar função desta coluna" onclick="abrirModalEditarColuna(${idx}, event)">
+                <span class="sq-icon" style="width:16px;height:16px;min-width:16px;"><svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></span>
+                <span>Editar</span>
+              </button>
+              <button class="btn-ghost" style="padding: 5px 8px; font-size: 0.74rem;" onclick="removerColuna(${idx}, event)">Remover</button>
+            </div>
+          </div>
+          <div class="row-inline" onclick="event.stopPropagation()">
+            <select onchange="trocarJanelaColuna(${idx}, this)">
+              ${optionsHtml}
+            </select>
+            <button class="btn-ghost" onclick="focarJanelaColuna(${idx}, event)">Focar</button>
+          </div>
+          <div class="coords-tag">Tipo: ${escaparHtml(tipoLabel)} • ${w}×${h}px${escaparHtml(ctrlTag)} • ${qtdLinhasCol} linha(s)</div>
+          <div class="preview-box" onclick="event.stopPropagation()">
+            ${col.preview ? `<img src="${col.preview}" alt="Prévia" />` : '<span class="coords-tag" style="margin:auto;">Coordenadas WinSpy salvas</span>'}
+          </div>
+          <div class="mask-box" onclick="event.stopPropagation()">
+            <label style="margin:0;font-size:0.71rem;">Máscara de extração / exclusão</label>
+            <input
+              type="text"
+              value="${escaparHtml(col.filtro || "")}"
+              placeholder="Ex: @@@ @@@@ X"
+              oninput="atualizarFiltroColuna(${idx}, this.value, this.parentElement.querySelector('input[type=checkbox]').checked)"
+            />
+            <label class="checkbox-row" style="font-size:0.71rem;">
+              <input
+                type="checkbox"
+                ${col.manterSemPadrao !== false ? "checked" : ""}
+                onchange="atualizarFiltroColuna(${idx}, this.parentElement.parentElement.querySelector('input[type=text]').value, this.checked)"
+              />
+              <span>Manter linhas sem o padrão</span>
+            </label>
+          </div>
+          <div class="area-footer">
+            ${idx === state.selectedColIdx ? "Coluna selecionada em destaque abaixo" : "Clique no cartão para destacar"}
+          </div>
+        `;
+        container.appendChild(card);
+      });
+    }
+
+    async function trocarJanelaColuna(idx, selEl) {
+      const tab = getActiveTab();
+      const col = tab.areas[idx];
+      if (!col) return;
+      col.hwnd = parseInt(selEl.value || "0", 10);
+      col.winTitulo = selEl.options[selEl.selectedIndex]?.textContent || "";
+      renderizarTabs();
+      await salvarEstadoLocal();
+    }
+
+    async function removerColuna(idx, ev) {
+      ev.stopPropagation();
+      const tab = getActiveTab();
+      tab.areas.splice(idx, 1);
+      if (state.selectedColIdx >= tab.areas.length) {
+        state.selectedColIdx = Math.max(0, tab.areas.length - 1);
+      }
+      await sincronizarCsvAtual();
+      renderizarTudo();
+      await salvarEstadoLocal();
+    }
+
+    async function limparTodasColunas() {
+      const tab = getActiveTab();
+      tab.areas = [];
+      state.selectedColIdx = 0;
+      await window.pywebview.api.limpar_dados_tab(tab.id, tab.csv, []);
+      renderizarTudo();
+      await salvarEstadoLocal();
+    }
+
+    function alternarModoVisualizacao(modo) {
+      state.modoVisualizacao = modo;
+      document.getElementById("btnModoTabela").classList.toggle("active-view", modo === "tabela");
+      document.getElementById("btnModoLista").classList.toggle("active-view", modo === "lista");
+      renderizarDadosExtraidos();
+    }
+
+    function renderizarDadosExtraidos() {
+      const tab = getActiveTab();
+      const tituloEl = document.getElementById("tituloDadosExtraidos");
+      const box = document.getElementById("dadosOutput");
+
+      if (!tab.areas.length) {
+        tituloEl.textContent = "Dados Extraídos (0 linhas)";
+        box.innerHTML = '<div style="padding:28px;text-align:center;color:var(--muted);">Nenhum dado extraído ainda.</div>';
+        return;
+      }
+
+      const idxSel = Math.min(state.selectedColIdx, tab.areas.length - 1);
+      const maxLinhas = tab.areas.reduce((m, c) => Math.max(m, (c.textos || []).length), 0);
+
+      if (state.modoVisualizacao === "lista") {
+        const col = tab.areas[idxSel];
+        const linhas = col.textos || [];
+        tituloEl.textContent = `Dados Extraídos — ${idxSel + 1}. ${col.nome} (${linhas.length} linhas)`;
+        if (!linhas.length) {
+          box.innerHTML = '<div style="padding:28px;text-align:center;color:var(--muted);">Nenhuma linha extraída nesta coluna.</div>';
+          return;
+        }
+        box.innerHTML = linhas
+          .map(
+            (txt, r) =>
+              `<div class="line-list-item"><span class="line-list-num">${r + 1}</span><span>${escaparHtml(txt)}</span></div>`
+          )
+          .join("");
+        return;
+      }
+
+      tituloEl.textContent = `Dados Extraídos — Tabela (${maxLinhas} linhas × ${tab.areas.length} colunas)`;
+
+      let thead = `<thead><tr><th class="row-num">#</th>`;
+      tab.areas.forEach((c, i) => {
+        const cls = i === idxSel ? "col-active" : "";
+        thead += `<th class="${cls}" onclick="state.selectedColIdx=${i};renderizarAreas();renderizarDadosExtraidos();">${i + 1}. ${escaparHtml(c.nome)}</th>`;
+      });
+      thead += `</tr></thead>`;
+
+      if (maxLinhas === 0) {
+        box.innerHTML = `<table class="extracted-table">${thead}<tbody><tr><td colspan="${tab.areas.length + 1}" style="padding:28px;text-align:center;color:var(--muted);">Nenhuma linha extraída ainda.</td></tr></tbody></table>`;
+        return;
+      }
+
+      let tbody = `<tbody>`;
+      for (let r = 0; r < maxLinhas; r++) {
+        tbody += `<tr><td class="row-num">${r + 1}</td>`;
+        tab.areas.forEach((c, i) => {
+          const val = (c.textos && c.textos[r]) || "";
+          const cls = i === idxSel ? "col-active" : "";
+          tbody += `<td class="${cls}">${escaparHtml(val)}</td>`;
+        });
+        tbody += `</tr>`;
+      }
+      tbody += `</tbody>`;
+
+      box.innerHTML = `<table class="extracted-table">${thead}${tbody}</table>`;
+    }
+
+    function renderizarTudo() {
+      const tab = getActiveTab();
+      if (!tab) return;
+      renderizarTabs();
+      document.getElementById("tituloConfigLoop").textContent = `3. Configuração do Loop (${tab.nome})`;
+      document.getElementById("inpCsv").value = tab.csv || "dados_extraidos.csv";
+      document.getElementById("selTeclaGatilho").value = tab.teclaGatilho || "F2";
+      document.getElementById("selTeclaConclusao").value = tab.teclaConclusao || "F3";
+      document.getElementById("selPausarAhk").value = tab.pausarAhkAlvo || "none";
+      document.getElementById("selModoCaptura").value = tab.modoCaptura || "segundo_plano";
+      document.getElementById("selModoLoop").value = tab.modoLoop || "continuo";
+      document.getElementById("selAcao").value = tab.acao || "pagedown";
+      document.getElementById("inpPausa").value = tab.pausa ?? 1.5;
+      document.getElementById("inpEsperaTopo").value = tab.esperaTopo ?? 2.0;
+      document.getElementById("chkMinimizar").checked = !!tab.minimizar;
+
+      atualizarResumoFluxoAhk(tab);
+      atualizarDescricoesLoop(tab);
+      renderizarAreas();
+      renderizarDadosExtraidos();
+    }
+
+    function formatarKeyAhk(keyStr) {
+      if (!keyStr || keyStr === "none") return "F2";
+      const parts = keyStr.split("+");
+      let prefix = "";
+      let main = "";
+      for (const p of parts) {
+        const u = p.trim().toUpperCase();
+        if (u === "CTRL") prefix += "^";
+        else if (u === "ALT") prefix += "!";
+        else if (u === "SHIFT") prefix += "+";
+        else main = p.trim();
+      }
+      return `${prefix}${main}`;
+    }
+
+    async function abrirModalAhk() {
+      const tab = getActiveTab();
+      const baseDir = await window.pywebview.api.obter_caminho_base();
+      const csvName = tab.csv || "dados_extraidos.csv";
+      const csvFull = csvName.includes(":\\") ? csvName : `${baseDir}\\${csvName}`;
+      const kIni = formatarKeyAhk(tab.teclaGatilho || "F2");
+      const kFim = formatarKeyAhk(tab.teclaConclusao && tab.teclaConclusao !== "none" ? tab.teclaConclusao : "F3");
+
+      const modeloA = `#Requires AutoHotkey v2.0
+#SingleInstance Force
+SendLevel 1
+
+global LoopAtivo := false
+global CaminhoCSV := "${csvFull.replace(/\\/g, "\\\\")}"
+
+F8:: {
+    global LoopAtivo := !LoopAtivo
+    if (LoopAtivo) {
+        ToolTip("Ciclo iniciado: enviando ${kIni} para leitura...")
+        SetTimer () => ToolTip(), -1500
+        Send "{${kIni}}"
+    } else {
+        ToolTip("Ciclo parado.")
+        SetTimer () => ToolTip(), -1500
+    }
+}
+
+${kFim}:: {
+    global LoopAtivo, CaminhoCSV
+    if !FileExist(CaminhoCSV)
+        return
+
+    conteudo := FileRead(CaminhoCSV, "UTF-8")
+    linhas := StrSplit(conteudo, "\`n", "\`r")
+
+    Loop linhas.Length {
+        if (A_Index = 1 || Trim(linhas[A_Index]) = "")
+            continue
+        colunas := StrSplit(linhas[A_Index], ";")
+        valorColuna1 := Trim(colunas[1])
+
+        A_Clipboard := valorColuna1
+        Send "^v"
+        Sleep 120
+        Send "{Enter}"
+        Sleep 120
+    }
+
+    if (LoopAtivo) {
+        Sleep 1000
+        Send "{${kIni}}"
+    }
+}`;
+
+      const modeloB = `#Requires AutoHotkey v2.0
+#SingleInstance Force
+SendLevel 1
+
+global CaminhoCSV := "${csvFull.replace(/\\/g, "\\\\")}"
+
+F9:: {
+    global CaminhoCSV
+    Loop {
+        Send "{${kIni}}"
+        Sleep 300
+
+        conteudo := FileRead(CaminhoCSV, "UTF-8")
+        linhas := StrSplit(conteudo, "\`n", "\`r")
+
+        Loop linhas.Length {
+            if (A_Index = 1 || Trim(linhas[A_Index]) = "")
+                continue
+            colunas := StrSplit(linhas[A_Index], ";")
+            valorColuna1 := Trim(colunas[1])
+
+            A_Clipboard := valorColuna1
+            Send "^v"
+            Sleep 120
+            Send "{Enter}"
+            Sleep 120
+        }
+
+        Sleep 1500
+    }
+}
+
+Esc::ExitApp()`;
+
+      document.getElementById("txtAhkModeloA").value = modeloA;
+      document.getElementById("txtAhkModeloB").value = modeloB;
+      document.getElementById("modalAhk").classList.add("open");
+    }
+
+    function fecharModalAhk(ev) {
+      if (ev.target.id === "modalAhk") {
+        document.getElementById("modalAhk").classList.remove("open");
+      }
+    }
+
+    function copiarTextarea(id) {
+      const el = document.getElementById(id);
+      if (el && el.value) {
+        navigator.clipboard.writeText(el.value);
+        mostrarToast("Código copiado para a área de transferência.");
+      }
+    }
+
+    async function iniciarLoop() {
+      await atualizarConfigTab();
+      const tab = getActiveTab();
+      const res = await window.pywebview.api.iniciar_loop(tab.id, tab, {
+        tabs: state.tabs,
+        activeTabId: state.activeTabId,
+        projetosSalvos: state.projetosSalvos
+      });
+      if (!res || !res.ok) {
+        alert(res?.erro || "Não foi possível iniciar.");
+      }
+    }
+
+    async function pararLoop() {
+      await window.pywebview.api.parar_loop();
+    }
+
+    async function limparDadosTab() {
+      const tab = getActiveTab();
+      tab.areas.forEach(a => {
+        a.textos = [];
+        a.textosBrutos = [];
+      });
+      await window.pywebview.api.limpar_dados_tab(tab.id, tab.csv, tab.areas);
+      renderizarAreas();
+      renderizarDadosExtraidos();
+    }
+
+    function copiarTextoExtraido() {
+      const tab = getActiveTab();
+      if (!tab.areas.length) return;
+      const idx = Math.min(state.selectedColIdx, tab.areas.length - 1);
+      const linhas = tab.areas[idx]?.textos || [];
+      if (linhas.length) {
+        navigator.clipboard.writeText(linhas.join("\n"));
+        mostrarToast(`Coluna "${tab.areas[idx].nome}" copiada (${linhas.length} linhas).`);
+      }
+    }
+
+    function copiarTabelaCsv() {
+      const tab = getActiveTab();
+      if (!tab.areas.length) return;
+      const maxLinhas = tab.areas.reduce((m, c) => Math.max(m, (c.textos || []).length), 0);
+      if (!maxLinhas) return;
+      const linhasOut = [tab.areas.map(c => c.nome).join(";")];
+      for (let r = 0; r < maxLinhas; r++) {
+        linhasOut.push(tab.areas.map(c => (c.textos && c.textos[r]) || "").join(";"));
+      }
+      navigator.clipboard.writeText(linhasOut.join("\n"));
+      mostrarToast(`Tabela copiada (${maxLinhas} linhas).`);
+    }
+
+    async function abrirCsv() {
+      const tab = getActiveTab();
+      const res = await window.pywebview.api.abrir_csv(tab.csv);
+      if (!res || !res.ok) {
+        alert(res?.erro || "Erro ao abrir CSV.");
+      }
+    }
+
+    async function pollStatus() {
+      const tab = getActiveTab();
+      if (!tab) return;
+      const st = await window.pywebview.api.obter_status(tab.id);
+      if (!st) return;
+
+      if (st.confirmar_saida_motivo) {
+        abrirModalConfirmacaoSaidaApp(st.confirmar_saida_motivo);
+      }
+
+      const badge = document.getElementById("statusBadge");
+      const statusText = document.getElementById("statusText");
+      if (st.rodando) {
+        badge.classList.add("running");
+        statusText.textContent = st.fase || "Extraindo...";
+      } else {
+        badge.classList.remove("running");
+        statusText.textContent = "Parado";
+      }
+
+      const banner = document.getElementById("erroCsvBanner");
+      if (st.erro_csv) {
+        banner.style.display = "block";
+        banner.textContent = st.erro_csv;
+      } else {
+        banner.style.display = "none";
+      }
+
+      if (st.rodando && st.tab_em_execucao === tab.id && st.textos_por_coluna) {
+        let mudou = false;
+        tab.areas.forEach((col, idx) => {
+          const novos = st.textos_por_coluna[String(idx)];
+          const novosBrutos = st.textos_brutos_por_coluna?.[String(idx)];
+          if (Array.isArray(novos) && JSON.stringify(col.textos) !== JSON.stringify(novos)) {
+            col.textos = novos;
+            mudou = true;
+          }
+          if (Array.isArray(novosBrutos)) {
+            col.textosBrutos = novosBrutos;
+          }
+        });
+        if (mudou) {
+          renderizarAreas();
+          renderizarDadosExtraidos();
+        }
+      }
+    }
+
+    // Garante inicialização mesmo se pywebviewready já tiver disparado antes do script
+    window.addEventListener("pywebviewready", inicializar);
+    if (window.pywebview && window.pywebview.api) {
+      inicializar();
+    } else {
+      const _bootCheck = setInterval(() => {
+        if (inicializado) {
+          clearInterval(_bootCheck);
+        } else if (window.pywebview && window.pywebview.api) {
+          clearInterval(_bootCheck);
+          inicializar();
+        }
+      }, 100);
+    }
+  </script>
+</body>
+</html>

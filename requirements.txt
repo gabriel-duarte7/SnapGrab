@@ -1,0 +1,8 @@
+pywebview>=5.0
+opencv-python>=4.9.0
+numpy>=1.26.0
+pytesseract>=0.3.10
+Pillow>=10.2.0
+
+# Opcional: para gerar o executável (.exe) sem precisar abrir pelo terminal
+pyinstaller>=6.0.0
