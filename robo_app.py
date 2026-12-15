@@ -1,23 +1,47 @@
 import base64
 import csv
 import ctypes
-import ctypes.wintypes as wintypes
 import io
 import json
 import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
-import winreg
-from difflib import SequenceMatcher
-from itertools import zip_longest
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
-# Ativa Per-Monitor DPI Awareness antes de criar janelas
+import numpy as np
+import pytesseract
+import webview
+from PIL import Image, ImageFilter, ImageGrab, ImageOps
+
+try:
+    import mss  # type: ignore
+except Exception:
+    mss = None  # type: ignore
+
+try:
+    import keyboard  # type: ignore
+except Exception:
+    keyboard = None  # type: ignore
+
+try:
+    import win32con  # type: ignore
+    import win32gui  # type: ignore
+    import win32process  # type: ignore
+    import win32ui  # type: ignore
+except Exception:
+    win32con = None  # type: ignore
+    win32gui = None  # type: ignore
+    win32process = None  # type: ignore
+    win32ui = None  # type: ignore
+
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
 except Exception:
@@ -26,1669 +50,1256 @@ except Exception:
     except Exception:
         pass
 
-import cv2
-import numpy as np
-import pytesseract
-import webview
-from PIL import Image, ImageGrab
 
-# ==============================================================================
-# CAMINHOS E CONFIGURAÇÃO DO TESSERACT OCR + AUTOHOTKEY V2 / WINDOW SPY
-# ==============================================================================
+APP_DIR = Path(__file__).resolve().parent
+DATA_DIR = APP_DIR / "exttab_data"
+PROJETOS_DIR = DATA_DIR / "projetos"
+EXPORTS_DIR = DATA_DIR / "exports"
+TOOLS_DIR = DATA_DIR / "tools"
+TESS_LOCAL_DIR = TOOLS_DIR / "tesseract"
+TESSDATA_LOCAL_DIR = TESS_LOCAL_DIR / "tessdata"
+CONFIG_FILE = DATA_DIR / "config.json"
 
-if getattr(sys, "frozen", False):
-    BASE_DIR = Path(sys.executable).resolve().parent
-else:
-    BASE_DIR = Path(__file__).resolve().parent
-
-HTML_PATH = BASE_DIR / "index.html"
-CONFIG_PATH = BASE_DIR / "exttab_config.json"
-FALLBACK_CONFIG_DIR = Path(os.environ.get("LOCALAPPDATA", str(BASE_DIR))) / "ExtTab"
-FALLBACK_CONFIG_PATH = FALLBACK_CONFIG_DIR / "exttab_config.json"
-LEGACY_CONFIG_PATH = BASE_DIR / "config_robo.json"
-
-ULTIMO_ERRO_OCR = ""
-CURRENT_PID = os.getpid()
+for _p in (DATA_DIR, PROJETOS_DIR, EXPORTS_DIR, TOOLS_DIR, TESSDATA_LOCAL_DIR):
+    _p.mkdir(parents=True, exist_ok=True)
 
 
-def _buscar_registro_installdir(subchaves: list[str]) -> str:
-    roots = [winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER]
-    for root in roots:
-        for subkey in subchaves:
-            try:
-                with winreg.OpenKey(root, subkey) as k:
-                    val, _ = winreg.QueryValueEx(k, "InstallDir")
-                    if val:
-                        return str(val)
-            except Exception:
-                continue
-    return ""
+DEFAULT_CONFIG: Dict[str, Any] = {
+    "ultimo_projeto": "Leitura 1",
+    "export_csv_path": str(EXPORTS_DIR / "saida_exttab.csv"),
+    "auto_export_csv": True,
+    "csv_separador": ";",
+    "incluir_cabecalho_csv": True,
+    "intervalo_loop_ms": 1500,
+    "tesseract_cmd": "",
+    "ahk_exe": "",
+}
 
 
-def configurar_tesseract() -> str:
-    reg_dir = _buscar_registro_installdir([
-        r"SOFTWARE\Tesseract-OCR",
-        r"SOFTWARE\WOW6432Node\Tesseract-OCR",
-    ])
-    candidatos = [
-        shutil.which("tesseract"),
-        str(Path(reg_dir) / "tesseract.exe") if reg_dir else "",
-        str(BASE_DIR / "Tesseract-OCR" / "tesseract.exe"),
-        str(BASE_DIR.parent / "Tesseract-OCR" / "tesseract.exe"),
-        r"C:\Program Files\Tesseract-OCR\tesseract.exe",
-        r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
-        r"C:\Tesseract-OCR\tesseract.exe",
-        str(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Tesseract-OCR" / "tesseract.exe"),
-        str(Path(os.environ.get("LOCALAPPDATA", "")) / "Tesseract-OCR" / "tesseract.exe"),
-        str(Path(os.environ.get("USERPROFILE", "")) / "Tesseract-OCR" / "tesseract.exe"),
-    ]
-
-    for pasta in (BASE_DIR, Path(os.environ.get("LOCALAPPDATA", ""))):
-        if pasta.exists():
-            try:
-                for p in pasta.glob("**/tesseract.exe"):
-                    candidatos.append(str(p))
-                    break
-            except Exception:
-                pass
-
-    for caminho in candidatos:
-        if caminho and Path(caminho).is_file():
-            exe_path = Path(caminho).resolve()
-            pytesseract.pytesseract.tesseract_cmd = str(exe_path)
-            return str(exe_path)
-    return ""
+def carregar_config() -> Dict[str, Any]:
+    cfg = dict(DEFAULT_CONFIG)
+    if CONFIG_FILE.exists():
+        try:
+            loaded = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                cfg.update(loaded)
+        except Exception:
+            pass
+    return cfg
 
 
-def configurar_autohotkey() -> tuple[str, str]:
-    """Localiza o executável do AutoHotkey v2 e o WindowSpy.ahk."""
-    reg_dir = _buscar_registro_installdir([
-        r"SOFTWARE\AutoHotkey",
-        r"SOFTWARE\WOW6432Node\AutoHotkey",
-    ])
-    local_app = Path(os.environ.get("LOCALAPPDATA", ""))
-    candidatos_exe = [
-        shutil.which("AutoHotkey64"),
-        shutil.which("AutoHotkey"),
-        str(Path(reg_dir) / "v2" / "AutoHotkey64.exe") if reg_dir else "",
-        str(Path(reg_dir) / "v2" / "AutoHotkey32.exe") if reg_dir else "",
-        str(Path(reg_dir) / "AutoHotkey64.exe") if reg_dir else "",
-        r"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe",
-        r"C:\Program Files\AutoHotkey\v2\AutoHotkey32.exe",
-        r"C:\Program Files\AutoHotkey\AutoHotkey64.exe",
-        r"C:\Program Files\AutoHotkey\AutoHotkey.exe",
-        str(local_app / "Programs" / "AutoHotkey" / "v2" / "AutoHotkey64.exe"),
-        str(local_app / "Programs" / "AutoHotkey" / "AutoHotkey64.exe"),
-        str(BASE_DIR / "AutoHotkey64.exe"),
-    ]
-
-    ahk_exe = ""
-    for c in candidatos_exe:
-        if c and Path(c).is_file():
-            ahk_exe = str(Path(c).resolve())
-            break
-
-    candidatos_spy = [
-        str(Path(ahk_exe).parent / "WindowSpy.ahk") if ahk_exe else "",
-        str(Path(ahk_exe).parent.parent / "WindowSpy.ahk") if ahk_exe else "",
-        str(Path(ahk_exe).parent.parent / "UX" / "WindowSpy.ahk") if ahk_exe else "",
-        r"C:\Program Files\AutoHotkey\WindowSpy.ahk",
-        r"C:\Program Files\AutoHotkey\UX\WindowSpy.ahk",
-        str(local_app / "Programs" / "AutoHotkey" / "WindowSpy.ahk"),
-        str(local_app / "Programs" / "AutoHotkey" / "UX" / "WindowSpy.ahk"),
-    ]
-
-    winspy_ahk = ""
-    for s in candidatos_spy:
-        if s and Path(s).is_file():
-            winspy_ahk = str(Path(s).resolve())
-            break
-
-    return ahk_exe, winspy_ahk
-
-
-TESS_CMD = configurar_tesseract()
-AHK_EXE, WINSPY_AHK = configurar_autohotkey()
-
-
-def obter_idioma_tesseract() -> str:
-    if not TESS_CMD:
-        return "eng"
+def salvar_config(cfg: Dict[str, Any]) -> None:
     try:
-        langs = set(pytesseract.get_languages(config=""))
-        if "por" in langs and "eng" in langs:
-            return "por+eng"
-        if "por" in langs:
-            return "por"
-        if "eng" in langs:
-            return "eng"
+        CONFIG_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass
-    return "eng"
 
 
-TESS_LANG = obter_idioma_tesseract()
+CONFIG = carregar_config()
+
 
 # ==============================================================================
-# WIN32 API (TIPADA PARA 64 BITS) — JANELAS, CLASSNN, CAPTURA E ROLAGEM
+# AUTO-DETECÇÃO E AUTO-INSTALAÇÃO PORTÁTIL DO TESSERACT OCR
 # ==============================================================================
+def encontrar_tesseract() -> Optional[str]:
+    candidatos: List[Path] = []
+    cfg_cmd = str(CONFIG.get("tesseract_cmd") or "").strip()
+    if cfg_cmd:
+        candidatos.append(Path(cfg_cmd))
 
-user32 = ctypes.windll.user32
-gdi32 = ctypes.windll.gdi32
-kernel32 = ctypes.windll.kernel32
+    candidatos.extend(
+        [
+            TESS_LOCAL_DIR / "tesseract.exe",
+            Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
+            Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
+            Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe")),
+            Path(os.path.expandvars(r"%LOCALAPPDATA%\Tesseract-OCR\tesseract.exe")),
+        ]
+    )
 
-SW_RESTORE = 9
-PW_RENDERFULLCONTENT = 0x00000002
-SRCCOPY = 0x00CC0020
+    which_tess = shutil.which("tesseract")
+    if which_tess:
+        candidatos.append(Path(which_tess))
 
-WM_KEYDOWN = 0x0100
-WM_KEYUP = 0x0101
-WM_MOUSEWHEEL = 0x020A
-WM_COMMAND = 0x0111
-
-VK_PRIOR = 0x21   # PageUp
-VK_NEXT = 0x22    # PageDown
-VK_HOME = 0x24    # Home
-VK_UP = 0x26      # Seta Cima
-VK_DOWN = 0x28    # Seta Baixo
-VK_ESCAPE = 0x1B
-
-KEYEVENTF_KEYUP = 0x0002
-MOUSEEVENTF_WHEEL = 0x0800
-
-AHK_CMD_PAUSE_V2 = 65403
-AHK_CMD_PAUSE_V1 = 65306
-MF_CHECKED = 0x0008
-
-WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-
-
-class RECT(ctypes.Structure):
-    _fields_ = [
-        ("left", ctypes.c_long),
-        ("top", ctypes.c_long),
-        ("right", ctypes.c_long),
-        ("bottom", ctypes.c_long),
-    ]
-
-
-class POINT(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-
-
-class BITMAPINFOHEADER(ctypes.Structure):
-    _fields_ = [
-        ("biSize", wintypes.DWORD),
-        ("biWidth", wintypes.LONG),
-        ("biHeight", wintypes.LONG),
-        ("biPlanes", wintypes.WORD),
-        ("biBitCount", wintypes.WORD),
-        ("biCompression", wintypes.DWORD),
-        ("biSizeImage", wintypes.DWORD),
-        ("biXPelsPerMeter", wintypes.LONG),
-        ("biYPelsPerMeter", wintypes.LONG),
-        ("biClrUsed", wintypes.DWORD),
-        ("biClrImportant", wintypes.DWORD),
-    ]
-
-
-class BITMAPINFO(ctypes.Structure):
-    _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
-
-
-user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
-user32.EnumWindows.restype = wintypes.BOOL
-
-user32.EnumChildWindows.argtypes = [wintypes.HWND, WNDENUMPROC, wintypes.LPARAM]
-user32.EnumChildWindows.restype = wintypes.BOOL
-
-user32.IsWindow.argtypes = [wintypes.HWND]
-user32.IsWindow.restype = wintypes.BOOL
-
-user32.IsWindowVisible.argtypes = [wintypes.HWND]
-user32.IsWindowVisible.restype = wintypes.BOOL
-
-user32.IsIconic.argtypes = [wintypes.HWND]
-user32.IsIconic.restype = wintypes.BOOL
-
-user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
-user32.GetWindowTextLengthW.restype = ctypes.c_int
-
-user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-user32.GetWindowTextW.restype = ctypes.c_int
-
-user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-user32.GetClassNameW.restype = ctypes.c_int
-
-user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
-user32.GetWindowRect.restype = wintypes.BOOL
-
-user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
-user32.GetClientRect.restype = wintypes.BOOL
-
-user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(POINT)]
-user32.ClientToScreen.restype = wintypes.BOOL
-
-user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-user32.GetWindowThreadProcessId.restype = wintypes.DWORD
-
-user32.GetForegroundWindow.argtypes = []
-user32.GetForegroundWindow.restype = wintypes.HWND
-
-user32.SetForegroundWindow.argtypes = [wintypes.HWND]
-user32.SetForegroundWindow.restype = wintypes.BOOL
-
-user32.BringWindowToTop.argtypes = [wintypes.HWND]
-user32.BringWindowToTop.restype = wintypes.BOOL
-
-user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-user32.ShowWindow.restype = wintypes.BOOL
-
-user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
-user32.AttachThreadInput.restype = wintypes.BOOL
-
-user32.GetWindowDC.argtypes = [wintypes.HWND]
-user32.GetWindowDC.restype = wintypes.HDC
-
-user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
-user32.ReleaseDC.restype = ctypes.c_int
-
-user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
-user32.PrintWindow.restype = wintypes.BOOL
-
-user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-user32.PostMessageW.restype = wintypes.BOOL
-
-user32.GetMenu.argtypes = [wintypes.HWND]
-user32.GetMenu.restype = wintypes.HMENU
-
-user32.GetMenuState.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.UINT]
-user32.GetMenuState.restype = wintypes.UINT
-
-user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
-user32.MapVirtualKeyW.restype = wintypes.UINT
-
-user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
-user32.GetAsyncKeyState.restype = ctypes.c_short
-
-gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
-gdi32.CreateCompatibleDC.restype = wintypes.HDC
-
-gdi32.DeleteDC.argtypes = [wintypes.HDC]
-gdi32.DeleteDC.restype = wintypes.BOOL
-
-gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
-gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
-
-gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
-gdi32.SelectObject.restype = wintypes.HGDIOBJ
-
-gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
-gdi32.DeleteObject.restype = wintypes.BOOL
-
-gdi32.BitBlt.argtypes = [
-    wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-    wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
-]
-gdi32.BitBlt.restype = wintypes.BOOL
-
-gdi32.GetDIBits.argtypes = [
-    wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
-    ctypes.c_void_p, ctypes.POINTER(BITMAPINFO), wintypes.UINT,
-]
-gdi32.GetDIBits.restype = ctypes.c_int
-
-kernel32.GetCurrentThreadId.argtypes = []
-kernel32.GetCurrentThreadId.restype = wintypes.DWORD
-
-
-def _norm_hwnd(hwnd) -> int:
-    if not hwnd:
-        return 0
-    return int(hwnd) & 0xFFFFFFFFFFFFFFFF
-
-
-def obter_pid_janela(hwnd: int) -> int:
-    h = _norm_hwnd(hwnd)
-    if not h:
-        return 0
-    pid = wintypes.DWORD(0)
-    user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
-    return int(pid.value)
-
-
-def obter_titulo_janela(hwnd: int) -> str:
-    h = _norm_hwnd(hwnd)
-    if not h or not user32.IsWindow(h):
-        return ""
-    if obter_pid_janela(h) == CURRENT_PID:
-        return ""
-    length = user32.GetWindowTextLengthW(h)
-    if length <= 0:
-        return ""
-    tam = min(512, length + 1)
-    buf = ctypes.create_unicode_buffer(tam)
-    user32.GetWindowTextW(h, buf, tam)
-    return buf.value.strip()
-
-
-def obter_classe_janela(hwnd: int) -> str:
-    h = _norm_hwnd(hwnd)
-    if not h or not user32.IsWindow(h):
-        return ""
-    buf = ctypes.create_unicode_buffer(256)
-    user32.GetClassNameW(h, buf, 256)
-    return buf.value.strip()
-
-
-def obter_rect_janela(hwnd: int) -> tuple[int, int, int, int] | None:
-    h = _norm_hwnd(hwnd)
-    if not h or not user32.IsWindow(h):
-        return None
-    rect = RECT()
-    if user32.GetWindowRect(h, ctypes.byref(rect)):
-        return (rect.left, rect.top, rect.right, rect.bottom)
+    for cand in candidatos:
+        try:
+            if cand and cand.is_file():
+                pytesseract.pytesseract.tesseract_cmd = str(cand)
+                return str(cand)
+        except Exception:
+            continue
     return None
 
 
-def obter_rect_cliente_tela(hwnd: int) -> tuple[int, int, int, int] | None:
-    """Retorna (left, top, right, bottom) da área Client da janela em coordenadas de tela."""
-    h = _norm_hwnd(hwnd)
-    if not h or not user32.IsWindow(h):
-        return None
-    rc = RECT()
-    if not user32.GetClientRect(h, ctypes.byref(rc)):
-        return None
-    pt_tl = POINT(rc.left, rc.top)
-    pt_br = POINT(rc.right, rc.bottom)
-    if not user32.ClientToScreen(h, ctypes.byref(pt_tl)):
-        return None
-    if not user32.ClientToScreen(h, ctypes.byref(pt_br)):
-        return None
-    return (pt_tl.x, pt_tl.y, pt_br.x, pt_br.y)
+def garantir_tessdata_portatil(tess_exe: str) -> None:
+    exe_path = Path(tess_exe)
+    tessdata_dir = exe_path.parent / "tessdata"
+    if not tessdata_dir.exists():
+        tessdata_dir = TESSDATA_LOCAL_DIR
+        tessdata_dir.mkdir(parents=True, exist_ok=True)
 
+    eng_file = tessdata_dir / "eng.traineddata"
+    por_file = tessdata_dir / "por.traineddata"
 
-def listar_janelas_abertas(ignorar_titulo: str = "ExtTab") -> list[dict]:
-    vistas: dict[int, str] = {}
-    ignorar_l = (ignorar_titulo or "").lower()
-    ignorar_sistema = {
-        "program manager",
-        "settings",
-        "configurações",
-        "windows input experience",
-        "experiência de entrada do windows",
-        "microsoft text input application",
+    urls = {
+        eng_file: "https://github.com/tesseract-ocr/tessdata_fast/raw/main/eng.traineddata",
+        por_file: "https://github.com/tesseract-ocr/tessdata_fast/raw/main/por.traineddata",
     }
-
-    @WNDENUMPROC
-    def enum_top_cb(hwnd, _lparam):
-        h = _norm_hwnd(hwnd)
-        if not h or h in vistas:
-            return True
-        if obter_pid_janela(h) == CURRENT_PID:
-            return True
-        if not user32.IsWindowVisible(h):
-            return True
-        titulo = obter_titulo_janela(h)
-        if not titulo:
-            return True
-        t_low = titulo.lower()
-        if t_low in ignorar_sistema or (ignorar_l and ignorar_l in t_low):
-            return True
-        rect = obter_rect_janela(h)
-        if not rect or (rect[2] - rect[0]) < 30 or (rect[3] - rect[1]) < 30:
-            return True
-        vistas[h] = titulo
-        return True
-
-    user32.EnumWindows(enum_top_cb, 0)
-    janelas = [{"hwnd": h, "titulo": t} for h, t in vistas.items()]
-    janelas.sort(key=lambda x: x["titulo"].lower())
-    return janelas
+    for destino, url in urls.items():
+        if not destino.exists() or destino.stat().st_size < 100_000:
+            try:
+                urllib.request.urlretrieve(url, str(destino))
+            except Exception:
+                pass
 
 
-def resolver_hwnd(hwnd: int, titulo: str = "", ahk_class: str = "") -> int:
-    """Valida o HWND salvo ou reencontra a janela pelo título/classe sem ativá-la."""
-    h = _norm_hwnd(hwnd)
-    if h and user32.IsWindow(h) and obter_pid_janela(h) != CURRENT_PID:
-        return h
-    titulo_limpo = (titulo or "").strip().lower()
-    if not titulo_limpo:
-        return 0
+def instalar_tesseract_portatil_background(status_cb=None) -> Optional[str]:
+    ja_existe = encontrar_tesseract()
+    if ja_existe:
+        garantir_tessdata_portatil(ja_existe)
+        return ja_existe
 
-    for j in listar_janelas_abertas("ExtTab"):
-        t = j["titulo"].lower()
-        if t == titulo_limpo or titulo_limpo in t or t in titulo_limpo:
-            if not ahk_class or obter_classe_janela(j["hwnd"]) == ahk_class:
-                return j["hwnd"]
+    if status_cb:
+        status_cb("Baixando motor OCR (Tesseract portátil) pela primeira vez...")
 
-    for j in listar_janelas_abertas("ExtTab"):
-        t = j["titulo"].lower()
-        if t == titulo_limpo or titulo_limpo in t or t in titulo_limpo:
-            return j["hwnd"]
-    return 0
+    try:
+        api_url = "https://api.github.com/repos/UB-Mannheim/tesseract/releases/latest"
+        req = urllib.request.Request(api_url, headers={"User-Agent": "ExtTab-OCR/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            release = json.loads(resp.read().decode("utf-8"))
 
+        installer_url = ""
+        for asset in release.get("assets", []):
+            name = str(asset.get("name", "")).lower()
+            if "w64-setup" in name and name.endswith(".exe"):
+                installer_url = asset.get("browser_download_url", "")
+                break
 
-def resolver_controle_filho(hwnd: int, area: dict) -> int:
-    """Resolve o HWND do controle filho (ClassNN) detectado pelo WinSpy para leitura/rolagem em 2º plano."""
-    ctrl_hwnd = _norm_hwnd(area.get("ctrlHwnd"))
-    if ctrl_hwnd and user32.IsWindow(ctrl_hwnd) and obter_pid_janela(ctrl_hwnd) != CURRENT_PID:
-        return ctrl_hwnd
+        if not installer_url:
+            return None
 
-    h = _norm_hwnd(hwnd)
-    if not h or not user32.IsWindow(h):
-        return 0
+        tmp_exe = TOOLS_DIR / "tesseract_setup.exe"
+        urllib.request.urlretrieve(installer_url, str(tmp_exe))
 
-    class_nn = (area.get("classNN") or "").strip()
-    if class_nn:
-        m = re.match(r"^(.+?)(\d+)$", class_nn)
-        base_cls = m.group(1) if m else class_nn
-        indice_alvo = int(m.group(2)) if m else 1
-        encontrados: list[int] = []
+        seven_zip_candidates = [
+            Path(r"C:\Program Files\7-Zip\7z.exe"),
+            Path(r"C:\Program Files (x86)\7-Zip\7z.exe"),
+        ]
+        seven_zip = next((p for p in seven_zip_candidates if p.is_file()), None)
 
-        @WNDENUMPROC
-        def enum_ctrl_cb(ch, _lparam):
-            c = _norm_hwnd(ch)
-            if c and obter_classe_janela(c) == base_cls:
-                encontrados.append(c)
-            return True
+        if seven_zip:
+            subprocess.run(
+                [str(seven_zip), "x", str(tmp_exe), f"-o{TESS_LOCAL_DIR}", "-y"],
+                capture_output=True,
+                timeout=60,
+            )
+        else:
+            subprocess.run(
+                [str(tmp_exe), "/S", f"/D={TESS_LOCAL_DIR}"],
+                capture_output=True,
+                timeout=90,
+            )
 
         try:
-            user32.EnumChildWindows(h, enum_ctrl_cb, 0)
+            tmp_exe.unlink(missing_ok=True)
         except Exception:
             pass
 
-        if 1 <= indice_alvo <= len(encontrados):
-            return encontrados[indice_alvo - 1]
-        if encontrados:
-            return encontrados[0]
-
-    abs_l, abs_t, abs_r, abs_b = calcular_bbox_area(h, area)
-    cx = (abs_l + abs_r) // 2
-    cy = (abs_t + abs_b) // 2
-    melhor_ctrl = h
-    menor_area = 10**15
-
-    @WNDENUMPROC
-    def enum_pt_cb(ch, _lparam):
-        nonlocal melhor_ctrl, menor_area
-        c = _norm_hwnd(ch)
-        if not c or not user32.IsWindowVisible(c):
-            return True
-        rc = obter_rect_janela(c)
-        if rc and rc[0] <= cx <= rc[2] and rc[1] <= cy <= rc[3]:
-            a = (rc[2] - rc[0]) * (rc[3] - rc[1])
-            if 0 < a < menor_area:
-                menor_area = a
-                melhor_ctrl = c
-        return True
-
-    try:
-        user32.EnumChildWindows(h, enum_pt_cb, 0)
+        found = encontrar_tesseract()
+        if found:
+            CONFIG["tesseract_cmd"] = found
+            salvar_config(CONFIG)
+            garantir_tessdata_portatil(found)
+            return found
     except Exception:
         pass
-
-    return melhor_ctrl
-
-
-def listar_scripts_ahk_ativos() -> list[dict]:
-    scripts = []
-
-    @WNDENUMPROC
-    def enum_cb(hwnd, _lparam):
-        h = _norm_hwnd(hwnd)
-        if not h or obter_pid_janela(h) == CURRENT_PID:
-            return True
-        classe = obter_classe_janela(h)
-        titulo = obter_titulo_janela(h)
-        if classe == "AutoHotkey" or (titulo and ".ahk" in titulo.lower()):
-            nome_limpo = re.sub(r"\s*-\s*AutoHotkey.*$", "", titulo, flags=re.IGNORECASE).strip()
-            scripts.append({
-                "hwnd": h,
-                "titulo": nome_limpo or titulo or f"AHK #{h}",
-                "tituloCompleto": titulo,
-            })
-        return True
-
-    user32.EnumWindows(enum_cb, 0)
-    return scripts
-
-
-def _script_ahk_esta_pausado(hwnd: int) -> bool:
-    h = _norm_hwnd(hwnd)
-    hmenu = user32.GetMenu(h)
-    if not hmenu:
-        return False
-    for cmd in (AHK_CMD_PAUSE_V2, AHK_CMD_PAUSE_V1):
-        state = user32.GetMenuState(hmenu, cmd, 0)
-        if state != 0xFFFFFFFF and (state & MF_CHECKED):
-            return True
-    return False
-
-
-def pausar_scripts_ahk(alvo: str) -> list[int]:
-    if not alvo or alvo == "none":
-        return []
-    pausados = []
-    for s in listar_scripts_ahk_ativos():
-        hwnd = _norm_hwnd(s["hwnd"])
-        if alvo != "todos" and alvo.lower() not in s["titulo"].lower() and alvo.lower() not in s["tituloCompleto"].lower():
-            continue
-        if not _script_ahk_esta_pausado(hwnd):
-            user32.PostMessageW(hwnd, WM_COMMAND, AHK_CMD_PAUSE_V2, 0)
-            pausados.append(hwnd)
-    if pausados:
-        time.sleep(0.12)
-    return pausados
-
-
-def despausar_scripts_ahk(hwnds: list[int]) -> None:
-    for hwnd in hwnds:
-        h = _norm_hwnd(hwnd)
-        if h and user32.IsWindow(h) and _script_ahk_esta_pausado(h):
-            user32.PostMessageW(h, WM_COMMAND, AHK_CMD_PAUSE_V2, 0)
-
-
-def focar_janela(hwnd: int) -> bool:
-    """Usado apenas quando o modo 'Alternar Foco' está selecionado ou ao clicar no botão 'Focar'."""
-    h = _norm_hwnd(hwnd)
-    if not h or not user32.IsWindow(h):
-        return False
-    if not user32.IsIconic(h) and _norm_hwnd(user32.GetForegroundWindow()) == h:
-        return True
-
-    if user32.IsIconic(h):
-        user32.ShowWindow(h, SW_RESTORE)
-        time.sleep(0.15)
-
-    fg = _norm_hwnd(user32.GetForegroundWindow())
-    cur_tid = kernel32.GetCurrentThreadId()
-    fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
-    tgt_tid = user32.GetWindowThreadProcessId(h, None)
-
-    attached_fg = False
-    attached_tgt = False
-    try:
-        if fg_tid and fg_tid != cur_tid:
-            attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
-        if tgt_tid and tgt_tid != cur_tid:
-            attached_tgt = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
-        user32.BringWindowToTop(h)
-        user32.SetForegroundWindow(h)
-    finally:
-        if attached_fg:
-            user32.AttachThreadInput(cur_tid, fg_tid, False)
-        if attached_tgt:
-            user32.AttachThreadInput(cur_tid, tgt_tid, False)
-
-    time.sleep(0.16)
-    return True
-
-
-def calcular_bbox_area(hwnd: int, area: dict) -> tuple[int, int, int, int]:
-    """Calcula coordenadas absolutas na tela priorizando Client (WinSpy), depois Window, depois Screen."""
-    h = _norm_hwnd(hwnd)
-    left = int(area.get("left", 0))
-    top = int(area.get("top", 0))
-    right = int(area.get("right", 0))
-    bottom = int(area.get("bottom", 0))
-
-    if h and user32.IsWindow(h) and not user32.IsIconic(h):
-        if area.get("clientLeft") is not None:
-            cli_rect = obter_rect_cliente_tela(h)
-            if cli_rect:
-                return (
-                    cli_rect[0] + int(area["clientLeft"]),
-                    cli_rect[1] + int(area["clientTop"]),
-                    cli_rect[0] + int(area["clientRight"]),
-                    cli_rect[1] + int(area["clientBottom"]),
-                )
-
-        if area.get("relLeft") is not None:
-            win_rect = obter_rect_janela(h)
-            if win_rect:
-                return (
-                    win_rect[0] + int(area["relLeft"]),
-                    win_rect[1] + int(area["relTop"]),
-                    win_rect[0] + int(area["relRight"]),
-                    win_rect[1] + int(area["relBottom"]),
-                )
-
-    return (left, top, right, bottom)
-
-
-def capturar_janela_segundo_plano(hwnd: int) -> Image.Image | None:
-    """Captura uma janela ou controle (ClassNN) via PrintWindow sem roubar foco."""
-    h_win = _norm_hwnd(hwnd)
-    rect = obter_rect_janela(h_win)
-    if not rect:
-        return None
-    w = rect[2] - rect[0]
-    h = rect[3] - rect[1]
-    if w <= 0 or h <= 0:
-        return None
-
-    hwnd_dc = user32.GetWindowDC(h_win)
-    if not hwnd_dc:
-        return None
-    mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
-    bmp = gdi32.CreateCompatibleBitmap(hwnd_dc, w, h)
-    old_bmp = gdi32.SelectObject(mem_dc, bmp)
-
-    try:
-        for flag in (PW_RENDERFULLCONTENT, 0):
-            ok = user32.PrintWindow(h_win, mem_dc, flag)
-            if not ok:
-                continue
-
-            bmi = BITMAPINFO()
-            bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-            bmi.bmiHeader.biWidth = w
-            bmi.bmiHeader.biHeight = -h
-            bmi.bmiHeader.biPlanes = 1
-            bmi.bmiHeader.biBitCount = 32
-            bmi.bmiHeader.biCompression = 0
-
-            buf = ctypes.create_string_buffer(w * h * 4)
-            gdi32.GetDIBits(mem_dc, bmp, 0, h, buf, ctypes.byref(bmi), 0)
-            img = Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
-
-            arr = np.array(img)
-            if np.max(arr) > 0 and np.std(arr) >= 1.5:
-                return img
-        return None
-    finally:
-        gdi32.SelectObject(mem_dc, old_bmp)
-        gdi32.DeleteObject(bmp)
-        gdi32.DeleteDC(mem_dc)
-        user32.ReleaseDC(h_win, hwnd_dc)
-
-
-def capturar_dc_segundo_plano(hwnd: int, abs_l: int, abs_t: int, abs_r: int, abs_b: int) -> Image.Image | None:
-    """Captura região via GetWindowDC + BitBlt sem ativar a janela."""
-    h_win = _norm_hwnd(hwnd)
-    rect = obter_rect_janela(h_win)
-    if not rect:
-        return None
-    rl = max(0, abs_l - rect[0])
-    rt = max(0, abs_t - rect[1])
-    rr = min(rect[2] - rect[0], abs_r - rect[0])
-    rb = min(rect[3] - rect[1], abs_b - rect[1])
-    w = rr - rl
-    h = rb - rt
-    if w <= 0 or h <= 0:
-        return None
-
-    hwnd_dc = user32.GetWindowDC(h_win)
-    if not hwnd_dc:
-        return None
-    mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
-    bmp = gdi32.CreateCompatibleBitmap(hwnd_dc, w, h)
-    old_bmp = gdi32.SelectObject(mem_dc, bmp)
-
-    try:
-        gdi32.BitBlt(mem_dc, 0, 0, w, h, hwnd_dc, rl, rt, SRCCOPY)
-        bmi = BITMAPINFO()
-        bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
-        bmi.bmiHeader.biWidth = w
-        bmi.bmiHeader.biHeight = -h
-        bmi.bmiHeader.biPlanes = 1
-        bmi.bmiHeader.biBitCount = 32
-        bmi.bmiHeader.biCompression = 0
-
-        buf = ctypes.create_string_buffer(w * h * 4)
-        gdi32.GetDIBits(mem_dc, bmp, 0, h, buf, ctypes.byref(bmi), 0)
-        img = Image.frombuffer("RGBA", (w, h), buf, "raw", "BGRA", 0, 1).convert("RGB")
-        arr = np.array(img)
-        if np.max(arr) > 0 and np.std(arr) >= 1.5:
-            return img
-        return None
-    finally:
-        gdi32.SelectObject(mem_dc, old_bmp)
-        gdi32.DeleteObject(bmp)
-        gdi32.DeleteDC(mem_dc)
-        user32.ReleaseDC(h_win, hwnd_dc)
-
-
-def capturar_regiao_area(area: dict, modo_captura: str = "segundo_plano") -> Image.Image | None:
-    hwnd = resolver_hwnd(area.get("hwnd", 0), area.get("winTitulo", ""), area.get("ahkClass", ""))
-    abs_l, abs_t, abs_r, abs_b = calcular_bbox_area(hwnd, area)
-
-    if hwnd and user32.IsWindow(hwnd) and not user32.IsIconic(hwnd):
-        if modo_captura == "foco":
-            focar_janela(hwnd)
-            if abs_r > abs_l and abs_b > abs_t:
-                return ImageGrab.grab(bbox=(abs_l, abs_t, abs_r, abs_b), all_screens=True)
-
-        win_rect = obter_rect_janela(hwnd)
-        img_win = capturar_janela_segundo_plano(hwnd)
-        if img_win is not None and win_rect:
-            rl = max(0, abs_l - win_rect[0])
-            rt = max(0, abs_t - win_rect[1])
-            rr = min(img_win.width, abs_r - win_rect[0])
-            rb = min(img_win.height, abs_b - win_rect[1])
-            if rr > rl and rb > rt:
-                rec = img_win.crop((rl, rt, rr, rb))
-                if np.std(np.array(rec)) >= 1.5:
-                    return rec
-
-        ctrl_hwnd = resolver_controle_filho(hwnd, area)
-        if ctrl_hwnd and ctrl_hwnd != hwnd:
-            ctrl_rect = obter_rect_janela(ctrl_hwnd)
-            img_ctrl = capturar_janela_segundo_plano(ctrl_hwnd)
-            if img_ctrl is not None and ctrl_rect:
-                rl = max(0, abs_l - ctrl_rect[0])
-                rt = max(0, abs_t - ctrl_rect[1])
-                rr = min(img_ctrl.width, abs_r - ctrl_rect[0])
-                rb = min(img_ctrl.height, abs_b - ctrl_rect[1])
-                if rr > rl and rb > rt:
-                    rec = img_ctrl.crop((rl, rt, rr, rb))
-                    if np.std(np.array(rec)) >= 1.5:
-                        return rec
-
-        if abs_r > abs_l and abs_b > abs_t:
-            img_dc = capturar_dc_segundo_plano(ctrl_hwnd or hwnd, abs_l, abs_t, abs_r, abs_b)
-            if img_dc is not None:
-                return img_dc
-
-    if abs_r > abs_l and abs_b > abs_t:
-        return ImageGrab.grab(bbox=(abs_l, abs_t, abs_r, abs_b), all_screens=True)
     return None
 
 
-def imagem_para_base64(img: Image.Image) -> str:
-    """Preserva a altura completa da coluna para leitura nítida na prévia do cartão."""
-    copia = img.copy()
-    if copia.width > 460 or copia.height > 1500:
-        resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.LANCZOS)
-        copia.thumbnail((460, 1500), resample)
-    buf = io.BytesIO()
-    copia.save(buf, format="PNG", optimize=True)
-    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-
-
-def _lparam_tecla(vk: int, key_up: bool = False) -> int:
-    scan = user32.MapVirtualKeyW(vk, 0) & 0xFF
-    lparam = 1 | (scan << 16)
-    if vk in (VK_NEXT, VK_PRIOR, VK_HOME, VK_UP, VK_DOWN):
-        lparam |= (1 << 24)
-    if key_up:
-        lparam |= (1 << 30) | (1 << 31)
-    return lparam
-
-
-def _enviar_tecla_vk(vk: int, ctrl: bool = False, alt: bool = False, shift: bool = False) -> None:
-    if ctrl:
-        user32.keybd_event(0x11, 0, 0, 0)
-    if alt:
-        user32.keybd_event(0x12, 0, 0, 0)
-    if shift:
-        user32.keybd_event(0x10, 0, 0, 0)
-
-    user32.keybd_event(vk, 0, 0, 0)
-    time.sleep(0.03)
-    user32.keybd_event(vk, 0, KEYEVENTF_KEYUP, 0)
-
-    if shift:
-        user32.keybd_event(0x10, 0, KEYEVENTF_KEYUP, 0)
-    if alt:
-        user32.keybd_event(0x12, 0, KEYEVENTF_KEYUP, 0)
-    if ctrl:
-        user32.keybd_event(0x11, 0, KEYEVENTF_KEYUP, 0)
-
-
-def disparar_atalho_teclado(tecla_str: str) -> None:
-    if not tecla_str or tecla_str == "none":
-        return
-    partes = [p.strip().upper() for p in tecla_str.split("+")]
-    ctrl = "CTRL" in partes
-    alt = "ALT" in partes
-    shift = "SHIFT" in partes
-    principal = partes[-1]
-
-    mapa_vks = {
-        "F1": 0x70, "F2": 0x71, "F3": 0x72, "F4": 0x73,
-        "F5": 0x74, "F6": 0x75, "F7": 0x76, "F8": 0x77,
-        "F9": 0x78, "F10": 0x79, "F11": 0x7A, "F12": 0x7B,
-        "ENTER": 0x0D, "TAB": 0x09, "SPACE": 0x20,
-    }
-    vk = mapa_vks.get(principal)
-    if not vk and len(principal) == 1:
-        vk = ord(principal)
-    if vk:
-        _enviar_tecla_vk(vk, ctrl=ctrl, alt=alt, shift=shift)
-
-
-def rolar_tabela(area: dict, acao: str, modo_captura: str, direcao: str = "baixo") -> None:
-    if acao == "none":
-        return
-    hwnd = resolver_hwnd(area.get("hwnd", 0), area.get("winTitulo", ""), area.get("ahkClass", ""))
-    abs_l, abs_t, abs_r, abs_b = calcular_bbox_area(hwnd, area)
-    cx = int((abs_l + abs_r) // 2)
-    cy = int((abs_t + abs_b) // 2)
-
-    if modo_captura == "foco":
-        if hwnd:
-            focar_janela(hwnd)
-        if acao == "pagedown":
-            _enviar_tecla_vk(VK_NEXT if direcao == "baixo" else VK_PRIOR)
-        elif acao == "down":
-            _enviar_tecla_vk(VK_DOWN if direcao == "baixo" else VK_HOME)
-        elif acao == "scroll":
-            user32.SetCursorPos(cx, cy)
-            delta = -360 if direcao == "baixo" else 1800
-            user32.mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta, 0)
-        return
-
-    alvo_ctrl = resolver_controle_filho(hwnd, area) if hwnd else 0
-    destinos = []
-    if alvo_ctrl and user32.IsWindow(alvo_ctrl):
-        destinos.append(alvo_ctrl)
-    if hwnd and user32.IsWindow(hwnd) and hwnd not in destinos:
-        destinos.append(hwnd)
-
-    for dest in destinos:
-        if acao == "pagedown":
-            vk = VK_NEXT if direcao == "baixo" else VK_PRIOR
-            user32.PostMessageW(dest, WM_KEYDOWN, vk, _lparam_tecla(vk, False))
-            user32.PostMessageW(dest, WM_KEYUP, vk, _lparam_tecla(vk, True))
-        elif acao == "down":
-            vk = VK_DOWN if direcao == "baixo" else VK_HOME
-            user32.PostMessageW(dest, WM_KEYDOWN, vk, _lparam_tecla(vk, False))
-            user32.PostMessageW(dest, WM_KEYUP, vk, _lparam_tecla(vk, True))
-        elif acao == "scroll":
-            delta = -360 if direcao == "baixo" else 1800
-            wparam = (delta & 0xFFFF) << 16
-            lparam = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
-            user32.PostMessageW(dest, WM_MOUSEWHEEL, wparam, lparam)
-
-
-# ==============================================================================
-# SELEÇÃO DE ÁREA VIA WINDOW SPY DO AUTOHOTKEY V2 (SEM ROUBAR FOCO)
-# ==============================================================================
-
-def _selecionar_com_winspy_ahk() -> dict | None:
-    """Executa script AHK v2 no estilo Window Spy (No-Activate) que detecta HWND, ClassNN e Client/Window/Screen."""
-    if not AHK_EXE or not Path(AHK_EXE).is_file():
-        return None
-
-    tmp_ahk = None
-    tmp_json = None
+def _ocr_windows_nativo(pil_img: Image.Image) -> str:
+    """Fallback nativo do Windows 10/11 (Windows.Media.Ocr) caso o Tesseract não esteja presente."""
+    tmp_png = Path(tempfile.gettempdir()) / f"exttab_winocr_{os.getpid()}_{threading.get_ident()}.png"
     try:
-        with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf_out:
-            tmp_json = tf_out.name
-        with tempfile.NamedTemporaryFile(suffix=".ahk", mode="w", encoding="utf-8-sig", delete=False) as tf_script:
-            tmp_ahk = tf_script.name
-            script_code = r"""#Requires AutoHotkey v2.0
-#SingleInstance Force
-DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
-CoordMode "Mouse", "Screen"
-
-outFile := A_Args[1]
-arrastando := false
-x1 := 0, y1 := 0, x2 := 0, y2 := 0
-selWinHwnd := 0, selCtrlHwnd := 0, selClassNN := "", selWinTitle := "", selAhkClass := ""
-
-vLeft := SysGet(76)
-vTop := SysGet(77)
-vRight := vLeft + SysGet(78)
-vBottom := vTop + SysGet(79)
-
-hud := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 +E0x20")
-hud.BackColor := "1C1615"
-hud.SetFont("s9 cFFFFFF", "Consolas")
-txtHud := hud.Add("Text", "x10 y8 w375 h108", "WinSpy AHK: Passe o mouse e arraste sobre a coluna`nESC para cancelar")
-WinSetTransparent(235, hud)
-
-box := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08000000 +E0x20")
-box.BackColor := "EA6320"
-WinSetTransparent(85, box)
-
-SetTimer(AtualizarWinSpy, 30)
-
-AtualizarWinSpy() {
-    global arrastando, x1, y1, x2, y2, hud, txtHud, box, vLeft, vTop, vRight, vBottom
-    MouseGetPos(&mx, &my, &wHwnd, &cHwnd, 2)
-
-    wTitle := ""
-    wClass := ""
-    cClass := ""
-    wx := 0, wy := 0, cx := 0, cy := 0
-
-    if (wHwnd) {
-        try wTitle := WinGetTitle("ahk_id " wHwnd)
-        try wClass := WinGetClass("ahk_id " wHwnd)
-        try WinGetPos(&wx, &wy, , , "ahk_id " wHwnd)
-        try WinGetClientPos(&cx, &cy, , , "ahk_id " wHwnd)
-        if !IsSet(wx)
-            wx := 0
-        if !IsSet(wy)
-            wy := 0
-        if !IsSet(cx)
-            cx := wx
-        if !IsSet(cy)
-            cy := wy
-    }
-    if (cHwnd && cHwnd != wHwnd) {
-        try cClass := ControlGetClassNN(cHwnd)
-    }
-
-    if (StrLen(wTitle) > 38)
-        wTitle := SubStr(wTitle, 1, 38) "..."
-
-    if (arrastando) {
-        x2 := mx
-        y2 := my
-        bx := Min(x1, x2)
-        by := Min(y1, y2)
-        bw := Max(2, Abs(x2 - x1))
-        bh := Max(2, Abs(y2 - y1))
-        box.Show("NA x" bx " y" by " w" bw " h" bh)
-        info := "WinSpy AHK [Arrastando — solte para confirmar]`n"
-              . "Janela: " wTitle " (" wClass ")`n"
-              . "ClassNN: " (cClass != "" ? cClass : "Janela principal") " | HWND: " (cHwnd ? cHwnd : wHwnd) "`n"
-              . "Client: " (bx - cx) ", " (by - cy) " | Screen: " bx ", " by "`n"
-              . "Tamanho: " bw " x " bh " px"
-    } else {
-        info := "WinSpy AHK [Arraste na coluna | ESC cancela]`n"
-              . "Janela: " wTitle " (" wClass ")`n"
-              . "ClassNN: " (cClass != "" ? cClass : "Janela principal") " | HWND: " (cHwnd ? cHwnd : wHwnd) "`n"
-              . "Screen: " mx ", " my " | Win: " (mx - wx) ", " (my - wy) "`n"
-              . "Client: " (mx - cx) ", " (my - cy)
-    }
-
-    txtHud.Value := info
-    hx := mx + 18
-    hy := my + 18
-    if (hx + 395 > vRight)
-        hx := mx - 410
-    if (hy + 125 > vBottom)
-        hy := my - 135
-    if (hx < vLeft)
-        hx := vLeft + 8
-    if (hy < vTop)
-        hy := vTop + 8
-    hud.Show("NA x" hx " y" hy " w395 h122")
-}
-
-*LButton:: {
-    global arrastando, x1, y1, x2, y2, selWinHwnd, selCtrlHwnd, selClassNN, selWinTitle, selAhkClass
-    MouseGetPos(&mx, &my, &wHwnd, &cHwnd, 2)
-    arrastando := true
-    x1 := mx
-    y1 := my
-    x2 := mx
-    y2 := my
-    selWinHwnd := wHwnd
-    selCtrlHwnd := cHwnd
-    selClassNN := ""
-    selWinTitle := ""
-    selAhkClass := ""
-    if (wHwnd) {
-        try selWinTitle := WinGetTitle("ahk_id " wHwnd)
-        try selAhkClass := WinGetClass("ahk_id " wHwnd)
-    }
-    if (cHwnd && cHwnd != wHwnd) {
-        try selClassNN := ControlGetClassNN(cHwnd)
-    }
-}
-
-*LButton Up:: {
-    global arrastando, x1, y1, x2, y2, selWinHwnd, selCtrlHwnd, selClassNN, selWinTitle, selAhkClass, outFile
-    if (!arrastando)
-        return
-    arrastando := false
-    MouseGetPos(&x2, &y2)
-    SetTimer(AtualizarWinSpy, 0)
-
-    bx1 := Min(x1, x2)
-    by1 := Min(y1, y2)
-    bx2 := Max(x1, x2)
-    by2 := Max(y1, y2)
-
-    wx := 0, wy := 0, cx := 0, cy := 0
-    if (selWinHwnd) {
-        try WinGetPos(&wx, &wy, , , "ahk_id " selWinHwnd)
-        try WinGetClientPos(&cx, &cy, , , "ahk_id " selWinHwnd)
-        if (selWinTitle = "")
-            try selWinTitle := WinGetTitle("ahk_id " selWinHwnd)
-        if (selAhkClass = "")
-            try selAhkClass := WinGetClass("ahk_id " selWinHwnd)
-    }
-
-    EscJson(s) {
-        s := StrReplace(s, "\", "\\")
-        s := StrReplace(s, '"', '\"')
-        s := StrReplace(s, "`r", "")
-        s := StrReplace(s, "`n", " ")
-        return s
-    }
-
-    json := '{'
-          . '"ok":' ((bx2 - bx1 >= 4 && by2 - by1 >= 4) ? "true" : "false") ','
-          . '"hwnd":' (selWinHwnd ? selWinHwnd : 0) ','
-          . '"ctrlHwnd":' (selCtrlHwnd ? selCtrlHwnd : 0) ','
-          . '"classNN":"' EscJson(selClassNN) '",'
-          . '"ahkClass":"' EscJson(selAhkClass) '",'
-          . '"winTitulo":"' EscJson(selWinTitle) '",'
-          . '"left":' bx1 ','
-          . '"top":' by1 ','
-          . '"right":' bx2 ','
-          . '"bottom":' by2 ','
-          . '"relLeft":' (bx1 - wx) ','
-          . '"relTop":' (by1 - wy) ','
-          . '"relRight":' (bx2 - wx) ','
-          . '"relBottom":' (by2 - wy) ','
-          . '"clientLeft":' (bx1 - cx) ','
-          . '"clientTop":' (by1 - cy) ','
-          . '"clientRight":' (bx2 - cx) ','
-          . '"clientBottom":' (by2 - cy)
-          . '}'
-
-    try FileDelete(outFile)
-    FileAppend(json, outFile, "UTF-8-RAW")
-    ExitApp()
-}
-
-*Esc:: {
-    global outFile
-    SetTimer(AtualizarWinSpy, 0)
-    try FileDelete(outFile)
-    FileAppend('{"ok":false}', outFile, "UTF-8-RAW")
-    ExitApp()
-}
-"""
-            tf_script.write(script_code)
-
-        subprocess.run([AHK_EXE, tmp_ahk, tmp_json], timeout=120)
-        if tmp_json and os.path.exists(tmp_json):
-            raw = Path(tmp_json).read_text(encoding="utf-8-sig").strip()
-            if raw:
-                return json.loads(raw)
-    except Exception:
-        return None
-    finally:
-        for p in (tmp_ahk, tmp_json):
-            if p and os.path.exists(p):
-                try:
-                    os.remove(p)
-                except Exception:
-                    pass
-    return None
-
-
-# ==============================================================================
-# MOTOR DE OCR LINHA A LINHA (LIMPEZA DE GRADE + RECORTE JUSTO POR LINHA)
-# ==============================================================================
-
-_PARA_LETRA = {"0": "O", "1": "I", "2": "Z", "4": "A", "5": "S", "6": "G", "7": "T", "8": "B"}
-_PARA_NUMERO = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2", "A": "4", "S": "5", "G": "6", "T": "7", "B": "8"}
-
-
-def _limpar_grade_coluna(gray: np.ndarray) -> np.ndarray:
-    return gray
-
-
-def _preparar_coluna_para_ocr(img_pil: Image.Image, escala: float = 3.5) -> tuple[Image.Image, Image.Image]:
-    limpa = _limpar_grade_coluna(img_pil)
-    ampliada = cv2.resize(limpa, None, fx=escala, fy=escala, interpolation=cv2.INTER_CUBIC)
-    suave = cv2.GaussianBlur(ampliada, (0, 0), 1.0)
-    nitida = cv2.addWeighted(ampliada, 1.45, suave, -0.45, 0)
-
-    _, binaria = cv2.threshold(nitida, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-    cinza_borda = cv2.copyMakeBorder(nitida, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=255)
-    bin_borda = cv2.copyMakeBorder(binaria, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=255)
-    return Image.fromarray(cinza_borda).convert("RGB"), Image.fromarray(bin_borda).convert("RGB")
-
-
-def _ocr_nativo_windows(img_pil: Image.Image) -> str:
-    tmp_path = None
-    try:
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
-            tmp_path = tf.name
-        img_pil.convert("RGBA").save(tmp_path, format="PNG")
-
+        pil_img.save(str(tmp_png), format="PNG")
         ps_script = f"""
-        [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-        Add-Type -AssemblyName System.Runtime.WindowsRuntime
-        $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
-        $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
-        $null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Graphics, ContentType = WindowsRuntime]
-        $null = [Windows.Graphics.Imaging.BitmapPixelFormat, Windows.Graphics, ContentType = WindowsRuntime]
-        $null = [Windows.Graphics.Imaging.BitmapAlphaMode, Windows.Graphics, ContentType = WindowsRuntime]
-        $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
 
-        Function Await($WinRtTask, $ResultType) {{
-            $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{
-                $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-            }})[0]
-            $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
-            $netTask = $asTask.Invoke($null, @($WinRtTask))
-            $netTask.Wait(-1) | Out-Null
-            return $netTask.Result
-        }}
+function Await($WinRtTask, $ResultType) {{
+    $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    }})[0]
+    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
+    $netTask = $asTask.Invoke($null, @($WinRtTask))
+    $netTask.Wait(-1) | Out-Null
+    return $netTask.Result
+}}
 
-        $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{tmp_path.replace("'", "''")}')) ([Windows.Storage.StorageFile])
-        $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-        $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-        $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-        if ($bitmap.BitmapPixelFormat -ne [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8) {{
-            $bitmap = [Windows.Graphics.Imaging.SoftwareBitmap]::Convert(
-                $bitmap,
-                [Windows.Graphics.Imaging.BitmapPixelFormat]::Bgra8,
-                [Windows.Graphics.Imaging.BitmapAlphaMode]::Premultiplied
-            )
-        }}
-        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-        if ($null -eq $engine) {{
-            $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
-            if ($langs.Count -gt 0) {{
-                $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0])
-            }}
-        }}
-        if ($null -ne $engine) {{
-            $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-            $ordenadas = $result.Lines | Sort-Object {{
-                if ($_.Words.Count -gt 0) {{ $_.Words[0].BoundingRect.Y }} else {{ 0 }}
-            }}
-            foreach ($line in $ordenadas) {{
-                Write-Output $line.Text
-            }}
-        }}
-        """
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{str(tmp_png)}')) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await ([Windows.Graphics.Imaging.SoftwareBitmapAsync]) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $engine) {{
+    $lang = New-Object Windows.Globalization.Language('pt-BR')
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+}}
+$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+foreach ($line in $result.Lines) {{
+    Write-Output $line.Text
+}}
+$stream.Dispose()
+"""
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=14,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            errors="ignore",
+            timeout=15,
         )
-        if proc.returncode == 0 and proc.stdout:
-            return proc.stdout
+        return (proc.stdout or "").strip()
     except Exception:
-        pass
+        return ""
     finally:
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except Exception:
-                pass
-    return ""
-
-
-def corrigir_placa_br(token: str) -> str:
-    limpo = re.sub(r"[^A-Z0-9]", "", token.upper())
-    if len(limpo) != 7:
-        return token
-
-    chars = list(limpo)
-    for i in (0, 1, 2):
-        chars[i] = _PARA_LETRA.get(chars[i], chars[i])
-    chars[3] = _PARA_NUMERO.get(chars[3], chars[3])
-    for i in (5, 6):
-        chars[i] = _PARA_NUMERO.get(chars[i], chars[i])
-
-    resultado = "".join(chars)
-    if re.match(r"^[A-Z]{3}[0-9][A-Z0-9][0-9]{2}$", resultado):
-        return resultado
-    return token
-
-
-def corrigir_placas_na_linha(linha: str) -> str:
-    def _sub_placa(match: re.Match) -> str:
-        bruto = match.group(0)
-        corrigido = corrigir_placa_br(bruto)
-        if corrigido != re.sub(r"[^A-Z0-9]", "", bruto.upper()):
-            return f"{corrigido[:3]} {corrigido[3:]}" if " " in bruto else corrigido
-        return bruto
-
-    return re.sub(r"\b[A-Z0-9]{3}[\s\-]?[A-Z0-9]{4}\b", _sub_placa, linha.upper())
-
-
-def extrair_linhas_ocr(img_pil: Image.Image, tipo_leitura: str = "padrao") -> list[str]:
-    global ULTIMO_ERRO_OCR
-    ULTIMO_ERRO_OCR = ""
-
-    img_cinza, img_bin = _preparar_coluna_para_ocr(img_pil, escala=3.5)
-
-    whitelist = ""
-    if tipo_leitura == "numero":
-        whitelist = " -c tessedit_char_whitelist=0123456789.,-"
-    elif tipo_leitura == "placa":
-        whitelist = " -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
-
-    flags = "--oem 3 -c textord_noise_rejwords=0 -c textord_noise_rejrows=0"
-    texto_bruto = ""
-    erro_tess = ""
-
-    if TESS_CMD:
-        for img_var in (img_cinza, img_bin):
-            for psm in ("6", "4", "11"):
-                try:
-                    cfg = f"{flags} --psm {psm}{whitelist}"
-                    out = pytesseract.image_to_string(img_var, lang=TESS_LANG, config=cfg)
-                    erro_tess = ""
-                    if out and out.strip():
-                        linhas_cand = [l.strip() for l in out.splitlines() if l.strip()]
-                        if tipo_leitura == "numero":
-                            linhas_cand = [l for l in linhas_cand if re.search(r"\d", l)]
-                        if linhas_cand:
-                            texto_bruto = "\n".join(linhas_cand)
-                            break
-                except Exception as exc:
-                    erro_tess = str(exc).splitlines()[0] if str(exc) else "Falha ao executar Tesseract"
-            if texto_bruto:
-                break
-
-    if not texto_bruto:
-        win_out = _ocr_nativo_windows(img_cinza)
-        if win_out and win_out.strip():
-            texto_bruto = win_out
-            erro_tess = ""
-
-    if erro_tess and not texto_bruto:
-        ULTIMO_ERRO_OCR = f"Aviso OCR: {erro_tess}"
-
-    linhas_limpas: list[str] = []
-    for raw in (texto_bruto or "").splitlines():
-        item = raw.strip()
-        if not item:
-            continue
-        if tipo_leitura == "numero":
-            nums = re.findall(r"\d+(?:[.,]\d+)?", item)
-            if nums:
-                linhas_limpas.append(" ".join(nums))
-        else:
-            linhas_limpas.append(corrigir_placas_na_linha(item))
-
-    return linhas_limpas
+        try:
+            tmp_png.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 # ==============================================================================
-# MÁSCARAS DE EXTRAÇÃO / EXCLUSÃO DE TEXTO
+# UTILITÁRIOS DE JANELAS E CAPTURA DE TELA (INCLUINDO JANELAS EM SEGUNDO PLANO)
 # ==============================================================================
+def listar_janelas_abertas() -> List[Dict[str, Any]]:
+    janelas: List[Dict[str, Any]] = []
+    if not win32gui:
+        return janelas
 
-def _compilar_mascara_regex(mascara_raw: str) -> re.Pattern | None:
-    if not mascara_raw or not mascara_raw.strip():
-        return None
-    padrao = mascara_raw.split(";", 1)[1].strip() if ";" in mascara_raw else mascara_raw.strip()
-    if not padrao:
-        return None
+    meu_pid = os.getpid()
 
-    partes_rx = []
-    i = 0
-    while i < len(padrao):
-        ch = padrao[i]
-        if ch in ("X", "x"):
-            partes_rx.append("(.+?)")
-            i += 1
-        elif ch == "@":
-            partes_rx.append("[A-Za-z0-9]")
-            i += 1
-        elif ch == "#":
-            partes_rx.append("[0-9]")
-            i += 1
-        elif ch == "$":
-            partes_rx.append("[A-Za-zÀ-ÿ]")
-            i += 1
-        elif ch.isspace():
-            prev_ch = padrao[i - 1] if i > 0 else ""
-            while i < len(padrao) and padrao[i].isspace():
-                i += 1
-            next_ch = padrao[i] if i < len(padrao) else ""
-            if prev_ch in ("@", "#", "$") and next_ch in ("@", "#", "$"):
-                partes_rx.append(r"[\s\-]+")
-            else:
-                partes_rx.append(r"\s+")
-        else:
-            partes_rx.append(re.escape(ch))
-            i += 1
+    def enum_cb(hwnd: int, _extra: Any) -> None:
+        try:
+            if not win32gui.IsWindowVisible(hwnd):
+                return
+            titulo = (win32gui.GetWindowText(hwnd) or "").strip()
+            if not titulo or len(titulo) < 2:
+                return
+            if titulo.startswith("ExtTab"):
+                return
+            if win32process:
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                if pid == meu_pid:
+                    return
+            rect = win32gui.GetWindowRect(hwnd)
+            w = rect[2] - rect[0]
+            h = rect[3] - rect[1]
+            if w < 80 or h < 60:
+                return
+            janelas.append(
+                {
+                    "hwnd": int(hwnd),
+                    "titulo": titulo,
+                    "rect": [int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3])],
+                }
+            )
+        except Exception:
+            pass
 
     try:
-        return re.compile("^" + "".join(partes_rx) + "$", re.IGNORECASE)
-    except re.error:
+        win32gui.EnumWindows(enum_cb, None)
+    except Exception:
+        pass
+
+    janelas.sort(key=lambda j: j["titulo"].lower())
+    return janelas
+
+
+def encontrar_janela_por_titulo_ou_hwnd(hwnd: int = 0, titulo_parcial: str = "") -> int:
+    if not win32gui:
+        return 0
+    if hwnd and win32gui.IsWindow(hwnd) and win32gui.IsWindowVisible(hwnd):
+        return int(hwnd)
+    alvo = (titulo_parcial or "").strip().lower()
+    if not alvo:
+        return 0
+
+    encontrado = 0
+
+    def enum_cb(h: int, _extra: Any) -> None:
+        nonlocal encontrado
+        if encontrado:
+            return
+        try:
+            if not win32gui.IsWindowVisible(h):
+                return
+            t = (win32gui.GetWindowText(h) or "").strip().lower()
+            if t and (alvo == t or alvo in t):
+                encontrado = int(h)
+        except Exception:
+            pass
+
+    try:
+        win32gui.EnumWindows(enum_cb, None)
+    except Exception:
+        pass
+    return encontrado
+
+
+def focar_janela(hwnd: int = 0, titulo_parcial: str = "") -> bool:
+    if not win32gui or not win32con:
+        return False
+    h = encontrar_janela_por_titulo_ou_hwnd(hwnd, titulo_parcial)
+    if not h:
+        return False
+    try:
+        if win32gui.IsIconic(h):
+            win32gui.ShowWindow(h, win32con.SW_RESTORE)
+        win32gui.SetForegroundWindow(h)
+        return True
+    except Exception:
+        return False
+
+
+def capturar_janela_printwindow(hwnd: int) -> Optional[Tuple[Image.Image, Tuple[int, int]]]:
+    """Captura o conteúdo da janela mesmo parcialmente encoberta via PrintWindow."""
+    if not (win32gui and win32ui and win32con and hwnd and win32gui.IsWindow(hwnd)):
+        return None
+    try:
+        if win32gui.IsIconic(hwnd):
+            return None
+        left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+        width = right - left
+        height = bottom - top
+        if width <= 10 or height <= 10:
+            return None
+
+        hwnd_dc = win32gui.GetWindowDC(hwnd)
+        mfc_dc = win32ui.CreateDCFromHandle(hwnd_dc)
+        save_dc = mfc_dc.CreateCompatibleDC()
+        save_bitmap = win32ui.CreateBitmap()
+        save_bitmap.CreateCompatibleBitmap(mfc_dc, width, height)
+        save_dc.SelectObject(save_bitmap)
+
+        res = ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), 2)
+        if res != 1:
+            res = ctypes.windll.user32.PrintWindow(hwnd, save_dc.GetSafeHdc(), 0)
+
+        bmpinfo = save_bitmap.GetInfo()
+        bmpstr = save_bitmap.GetBitmapBits(True)
+        img = Image.frombuffer(
+            "RGB",
+            (bmpinfo["bmWidth"], bmpinfo["bmHeight"]),
+            bmpstr,
+            "raw",
+            "BGRX",
+            0,
+            1,
+        )
+
+        win32gui.DeleteObject(save_bitmap.GetHandle())
+        save_dc.DeleteDC()
+        mfc_dc.DeleteDC()
+        win32gui.ReleaseDC(hwnd, hwnd_dc)
+
+        if res != 1:
+            return None
+
+        arr = np.asarray(img)
+        if arr.size == 0 or np.mean(arr) < 1.5:
+            return None
+
+        return img, (left, top)
+    except Exception:
         return None
 
 
-def aplicar_mascara_linhas(linhas: list[str], filtro: str, manter_sem_padrao: bool = True) -> list[str]:
-    if not linhas:
-        return []
-    filtro_limpo = (filtro or "").strip()
-    if not filtro_limpo:
-        return [l.strip() for l in linhas if l.strip()]
+def capturar_regiao_tela(
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    hwnd: int = 0,
+    janela_titulo: str = "",
+    rel_x: Optional[int] = None,
+    rel_y: Optional[int] = None,
+) -> Optional[Image.Image]:
+    w = max(4, int(w))
+    h = max(4, int(h))
 
-    rx = _compilar_mascara_regex(filtro_limpo)
-    resultado = []
+    alvo_hwnd = encontrar_janela_por_titulo_ou_hwnd(hwnd, janela_titulo)
+    if alvo_hwnd:
+        pw = capturar_janela_printwindow(alvo_hwnd)
+        if pw is not None:
+            win_img, (win_left, win_top) = pw
+            if rel_x is not None and rel_y is not None:
+                cx = int(rel_x)
+                cy = int(rel_y)
+            else:
+                cx = int(x) - win_left
+                cy = int(y) - win_top
 
-    for linha in linhas:
-        txt = linha.strip()
-        if not txt:
+            if 0 <= cx < win_img.width and 0 <= cy < win_img.height:
+                cx2 = min(win_img.width, cx + w)
+                cy2 = min(win_img.height, cy + h)
+                if cx2 - cx >= 4 and cy2 - cy >= 4:
+                    return win_img.crop((cx, cy, cx2, cy2))
+
+    if mss is not None:
+        try:
+            with mss.mss() as sct:
+                mon = {"left": int(x), "top": int(y), "width": w, "height": h}
+                shot = sct.grab(mon)
+                return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        except Exception:
+            pass
+
+    try:
+        return ImageGrab.grab(bbox=(int(x), int(y), int(x) + w, int(y) + h), all_screens=True).convert("RGB")
+    except Exception:
+        return None
+
+
+def imagem_para_data_url(img: Image.Image, max_w: int = 460) -> str:
+    copia = img.copy()
+    if copia.width > max_w:
+        ratio = max_w / float(copia.width)
+        copia = copia.resize((max_w, max(1, int(copia.height * ratio))), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    copia.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/png;base64,{b64}"
+
+
+# ==============================================================================
+# MOTOR DE OCR LIMPO (SEM REMOÇÃO DE LINHAS OU DESTRUIÇÃO DE PIXELS)
+# ==============================================================================
+def preparar_imagem_ocr_limpa(pil_img: Image.Image) -> Image.Image:
+    """
+    Recebe o recorte original da tabela sem apagar linhas nem binarizar de forma destrutiva.
+    Apenas converte para cinza, amplia em alta qualidade (LANCZOS), aplica nitidez leve
+    e adiciona borda branca para o Tesseract reconhecer números isolados (1, 4, 21) e textos.
+    """
+    gray = ImageOps.grayscale(pil_img)
+
+    w, h = gray.size
+    fator = 4 if w < 90 else 3
+    ampliada = gray.resize((max(1, w * fator), max(1, h * fator)), Image.Resampling.LANCZOS)
+    nitida = ampliada.filter(ImageFilter.UnsharpMask(radius=1.2, percent=135, threshold=3))
+    com_borda = ImageOps.expand(nitida, border=36, fill=255)
+    return com_borda
+
+
+def _config_tesseract_por_tipo(tipo_dado: str) -> Tuple[str, str]:
+    tipo = (tipo_dado or "padrao").strip().lower()
+    if tipo == "numerico":
+        return (
+            "eng",
+            "--oem 3 --psm 6 -c preserve_interword_spaces=1 -c tessedit_char_whitelist=0123456789.,-",
+        )
+    if tipo == "data":
+        return (
+            "eng",
+            "--oem 3 --psm 6 -c preserve_interword_spaces=1 -c tessedit_char_whitelist=0123456789/.-:",
+        )
+    return (
+        "por+eng",
+        "--oem 3 --psm 6 -c preserve_interword_spaces=1",
+    )
+
+
+def _limpar_linha_bruta(texto: str, tipo_dado: str) -> str:
+    txt = re.sub(r"\s+", " ", (texto or "").strip())
+    txt = txt.strip("|[]I¦ ")
+    tipo = (tipo_dado or "padrao").strip().lower()
+
+    if tipo == "numerico":
+        txt = re.sub(r"[^0-9.,\-]", "", txt)
+        if not re.search(r"\d", txt):
+            return ""
+        return txt
+
+    if tipo == "data":
+        txt = re.sub(r"[^0-9/.\-:]", "", txt)
+        if not re.search(r"\d", txt):
+            return ""
+        return txt
+
+    if tipo == "texto":
+        txt = re.sub(r"^[^A-Za-zÀ-ÿ]+|[^A-Za-zÀ-ÿ0-9.\- ]+$", "", txt).strip()
+        if not re.search(r"[A-Za-zÀ-ÿ]", txt):
+            return ""
+        return txt
+
+    return txt
+
+
+def _extrair_linhas_com_posicoes_tesseract(
+    proc_img: Image.Image, lang: str, config: str, tipo_dado: str
+) -> List[Tuple[float, str]]:
+    dados = pytesseract.image_to_data(
+        proc_img,
+        lang=lang,
+        config=config,
+        output_type=pytesseract.Output.DICT,
+    )
+    n = len(dados.get("text", []))
+    grupos: Dict[Tuple[int, int, int], List[Tuple[int, float, float, str]]] = {}
+
+    for i in range(n):
+        palavra = (dados["text"][i] or "").strip()
+        if not palavra:
+            continue
+        conf_raw = str(dados["conf"][i])
+        try:
+            conf = float(conf_raw)
+        except Exception:
+            conf = -1.0
+        if conf >= 0 and conf < 20:
             continue
 
-        if rx is not None:
-            m = rx.match(txt)
-            if m:
-                if m.lastindex:
-                    extraido = " ".join(g.strip() for g in m.groups() if g and g.strip()).strip()
-                    if extraido:
-                        resultado.append(extraido)
-                else:
-                    resultado.append(txt)
-            elif manter_sem_padrao:
-                resultado.append(txt)
+        chave = (
+            int(dados["block_num"][i]),
+            int(dados["par_num"][i]),
+            int(dados["line_num"][i]),
+        )
+        left = int(dados["left"][i])
+        top = float(dados["top"][i])
+        height = float(dados["height"][i])
+        grupos.setdefault(chave, []).append((left, top, height, palavra))
+
+    linhas_brutas: List[Tuple[float, float, str]] = []
+    for _chave, itens in grupos.items():
+        itens.sort(key=lambda t: t[0])
+        y_centro = sum(t[1] + t[2] * 0.5 for t in itens) / len(itens)
+        alt_media = sum(t[2] for t in itens) / len(itens)
+        texto_unido = " ".join(t[3] for t in itens)
+        limpo = _limpar_linha_bruta(texto_unido, tipo_dado)
+        if limpo:
+            linhas_brutas.append((y_centro, alt_media, limpo))
+
+    linhas_brutas.sort(key=lambda r: r[0])
+
+    mescladas: List[Tuple[float, float, str]] = []
+    for y_c, h_m, txt in linhas_brutas:
+        if mescladas and abs(y_c - mescladas[-1][0]) < max(10.0, min(h_m, mescladas[-1][1]) * 0.55):
+            prev_y, prev_h, prev_txt = mescladas[-1]
+            mescladas[-1] = ((prev_y + y_c) * 0.5, max(prev_h, h_m), f"{prev_txt} {txt}".strip())
         else:
-            if filtro_limpo.lower() in txt.lower():
-                novo = re.sub(re.escape(filtro_limpo), "", txt, flags=re.IGNORECASE).strip()
-                if novo:
-                    resultado.append(novo)
-            elif manter_sem_padrao:
-                resultado.append(txt)
+            mescladas.append((y_c, h_m, txt))
+
+    if len(mescladas) <= 1:
+        return [(r[0], r[2]) for r in mescladas]
+
+    diffs = [
+        mescladas[i + 1][0] - mescladas[i][0]
+        for i in range(len(mescladas) - 1)
+        if (mescladas[i + 1][0] - mescladas[i][0]) > 8
+    ]
+    if not diffs:
+        return [(r[0], r[2]) for r in mescladas]
+
+    diffs_ord = sorted(diffs)
+    passo_base = diffs_ord[0]
+    if len(diffs_ord) >= 3:
+        menores = [d for d in diffs_ord if d <= diffs_ord[0] * 1.45]
+        if menores:
+            passo_base = menores[len(menores) // 2]
+
+    resultado: List[Tuple[float, str]] = [(mescladas[0][0], mescladas[0][2])]
+    for i in range(len(mescladas) - 1):
+        y_atual = mescladas[i][0]
+        y_prox, _, txt_prox = mescladas[i + 1]
+        gap = y_prox - y_atual
+        if passo_base > 12 and gap > passo_base * 1.65:
+            vazias = int(round(gap / passo_base)) - 1
+            vazias = max(0, min(vazias, 15))
+            for k in range(1, vazias + 1):
+                resultado.append((y_atual + k * passo_base, ""))
+        resultado.append((y_prox, txt_prox))
 
     return resultado
 
 
-# ==============================================================================
-# MESCLAGEM DE PÁGINAS E EXPORTAÇÃO CSV
-# ==============================================================================
+def executar_ocr_coluna(pil_img: Image.Image, tipo_dado: str = "padrao") -> List[str]:
+    proc_img = preparar_imagem_ocr_limpa(pil_img)
+    tess_exe = encontrar_tesseract()
 
-def _linhas_parecidas(l1: list[str], l2: list[str]) -> bool:
-    if l1 == l2:
-        return True
-    if len(l1) != len(l2):
-        return False
-    for a, b in zip(l1, l2):
-        if a == b:
+    if tess_exe:
+        lang, config = _config_tesseract_por_tipo(tipo_dado)
+        try:
+            linhas_pos = _extrair_linhas_com_posicoes_tesseract(proc_img, lang, config, tipo_dado)
+            if linhas_pos:
+                return [txt for _, txt in linhas_pos]
+        except Exception:
+            pass
+
+        try:
+            config_psm4 = config.replace("--psm 6", "--psm 4")
+            linhas_pos = _extrair_linhas_com_posicoes_tesseract(proc_img, lang, config_psm4, tipo_dado)
+            if linhas_pos:
+                return [txt for _, txt in linhas_pos]
+        except Exception:
+            pass
+
+        try:
+            config_psm11 = config.replace("--psm 6", "--psm 11")
+            bruto = pytesseract.image_to_string(proc_img, lang=lang, config=config_psm11)
+            linhas = []
+            for ln in bruto.splitlines():
+                limpa = _limpar_linha_bruta(ln, tipo_dado)
+                if limpa:
+                    linhas.append(limpa)
+            if linhas:
+                return linhas
+        except Exception:
+            pass
+
+    bruto_win = _ocr_windows_nativo(proc_img)
+    saida: List[str] = []
+    for ln in bruto_win.splitlines():
+        limpa = _limpar_linha_bruta(ln, tipo_dado)
+        if limpa:
+            saida.append(limpa)
+    return saida
+
+
+# ==============================================================================
+# MÁSCARA DE EXTRAÇÃO / EXCLUSÃO
+# ==============================================================================
+def _compilar_padrao_mascara(padrao: str) -> re.Pattern:
+    partes: List[str] = []
+    for ch in padrao:
+        if ch == "@":
+            partes.append(r"[A-Za-zÀ-ÿ0-9]")
+        elif ch == "#":
+            partes.append(r"[0-9]")
+        elif ch == "$":
+            partes.append(r"[A-Za-zÀ-ÿ]")
+        elif ch == " ":
+            partes.append(r"\s+")
+        else:
+            partes.append(re.escape(ch))
+    return re.compile("".join(partes))
+
+
+def aplicar_mascara_linha(texto: str, mascara: str, manter_sem_padrao: bool = True) -> Optional[str]:
+    if texto == "":
+        return ""
+    m = (mascara or "").strip()
+    if not m:
+        return texto
+
+    if "X" in m:
+        idx_x = m.index("X")
+        antes = m[:idx_x]
+        depois = m[idx_x + 1 :]
+        rx_antes = _compilar_padrao_mascara(antes) if antes else None
+        rx_depois = _compilar_padrao_mascara(depois) if depois else None
+
+        s = texto
+        casou = False
+        if rx_antes:
+            match_a = rx_antes.search(s)
+            if match_a:
+                s = s[match_a.end() :]
+                casou = True
+        if rx_depois:
+            match_d = rx_depois.search(s)
+            if match_d:
+                s = s[: match_d.start()]
+                casou = True
+
+        s = s.strip()
+        if casou:
+            return s
+        return texto if manter_sem_padrao else None
+
+    rx = _compilar_padrao_mascara(m)
+    encontrado = rx.search(texto)
+    if encontrado:
+        return encontrado.group(0).strip()
+    return texto if manter_sem_padrao else None
+
+
+def processar_linhas_coluna(
+    linhas_brutas: List[str],
+    mascara: str = "",
+    manter_sem_padrao: bool = True,
+) -> List[str]:
+    resultado: List[str] = []
+    for ln in linhas_brutas:
+        tratada = aplicar_mascara_linha(ln, mascara, manter_sem_padrao)
+        if tratada is not None:
+            resultado.append(tratada)
+    while resultado and resultado[-1] == "":
+        resultado.pop()
+    return resultado
+
+
+# ==============================================================================
+# MODELOS DE DADOS (PROJETO, LEITURA E COLUNA)
+# ==============================================================================
+@dataclass
+class ColunaConfig:
+    id: str
+    nome: str
+    x: int
+    y: int
+    w: int
+    h: int
+    hwnd: int = 0
+    janela_titulo: str = ""
+    rel_x: Optional[int] = None
+    rel_y: Optional[int] = None
+    tipo_dado: str = "padrao"
+    mascara: str = ""
+    manter_sem_padrao: bool = True
+    preview_data_url: str = ""
+    valores: List[str] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "nome": self.nome,
+            "x": self.x,
+            "y": self.y,
+            "w": self.w,
+            "h": self.h,
+            "hwnd": self.hwnd,
+            "janela_titulo": self.janela_titulo,
+            "rel_x": self.rel_x,
+            "rel_y": self.rel_y,
+            "tipo_dado": self.tipo_dado,
+            "mascara": self.mascara,
+            "manter_sem_padrao": self.manter_sem_padrao,
+            "preview_data_url": self.preview_data_url,
+            "valores": list(self.valores),
+        }
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "ColunaConfig":
+        return cls(
+            id=str(d.get("id") or f"col_{int(time.time() * 1000)}"),
+            nome=str(d.get("nome") or "Coluna"),
+            x=int(d.get("x", 0)),
+            y=int(d.get("y", 0)),
+            w=int(d.get("w", 50)),
+            h=int(d.get("h", 50)),
+            hwnd=int(d.get("hwnd", 0)),
+            janela_titulo=str(d.get("janela_titulo") or ""),
+            rel_x=int(d["rel_x"]) if d.get("rel_x") is not None else None,
+            rel_y=int(d["rel_y"]) if d.get("rel_y") is not None else None,
+            tipo_dado=str(d.get("tipo_dado") or "padrao"),
+            mascara=str(d.get("mascara") or ""),
+            manter_sem_padrao=bool(d.get("manter_sem_padrao", True)),
+            preview_data_url=str(d.get("preview_data_url") or ""),
+            valores=[str(v) for v in d.get("valores", [])],
+        )
+
+
+@dataclass
+class LeituraTab:
+    id: str
+    nome: str
+    tecla_inicio: str = "F2"
+    tecla_fim: str = "F3"
+    colunas: List[ColunaConfig] = field(default_factory=list)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "id": self.id,
+            "nome": self.nome,
+            "tecla_inicio": self.tecla_inicio,
+            "tecla_fim": self.tecla_fim,
+            "colunas": [c.to_dict() for c in self.colunas],
+        }
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "LeituraTab":
+        return cls(
+            id=str(d.get("id") or "leitura_1"),
+            nome=str(d.get("nome") or "Leitura 1"),
+            tecla_inicio=str(d.get("tecla_inicio") or "F2"),
+            tecla_fim=str(d.get("tecla_fim") or "F3"),
+            colunas=[ColunaConfig.from_dict(c) for c in d.get("colunas", [])],
+        )
+
+
+# ==============================================================================
+# INTEGRAÇÃO AUTOHOTKEY V2 (SELEÇÃO COM WINSPY + ENVIO DE SINAIS)
+# ==============================================================================
+def encontrar_ahk_v2() -> Optional[str]:
+    candidatos: List[Path] = []
+    cfg_ahk = str(CONFIG.get("ahk_exe") or "").strip()
+    if cfg_ahk:
+        candidatos.append(Path(cfg_ahk))
+
+    candidatos.extend(
+        [
+            Path(r"C:\Program Files\AutoHotkey\v2\AutoHotkey64.exe"),
+            Path(r"C:\Program Files\AutoHotkey\v2\AutoHotkey32.exe"),
+            Path(r"C:\Program Files\AutoHotkey\AutoHotkey.exe"),
+            Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\AutoHotkey\v2\AutoHotkey64.exe")),
+            Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\AutoHotkey\AutoHotkey.exe")),
+        ]
+    )
+    w = shutil.which("AutoHotkey64") or shutil.which("AutoHotkey")
+    if w:
+        candidatos.append(Path(w))
+
+    for c in candidatos:
+        try:
+            if c and c.is_file():
+                return str(c)
+        except Exception:
             continue
-        if SequenceMatcher(None, a, b).ratio() < 0.85:
-            return False
-    return True
+    return None
 
 
-def _mesclar_com_sobreposicao(acumulado: list[list[str]], pagina_nova: list[list[str]]) -> tuple[list[list[str]], bool]:
-    if not pagina_nova:
-        return acumulado, False
-    if not acumulado:
-        return list(pagina_nova), True
+def executar_seletor_winspy_ahk() -> Optional[Dict[str, Any]]:
+    ahk_exe = encontrar_ahk_v2()
+    if not ahk_exe:
+        return None
 
-    max_k = min(len(acumulado), len(pagina_nova))
-    melhor_k = 0
-    for k in range(max_k, 0, -1):
-        if all(_linhas_parecidas(a, b) for a, b in zip(acumulado[-k:], pagina_nova[:k])):
-            melhor_k = k
-            break
+    uid = f"{os.getpid()}_{int(time.time() * 1000)}"
+    out_file = Path(tempfile.gettempdir()) / f"exttab_sel_{uid}.json"
+    ahk_file = Path(tempfile.gettempdir()) / f"exttab_sel_{uid}.ahk"
 
-    novas = pagina_nova[melhor_k:]
-    if not novas:
-        return acumulado, False
-    return acumulado + novas, True
+    script = f"""#Requires AutoHotkey v2.0
+#SingleInstance Force
+CoordMode "Mouse", "Screen"
+DllCall("SetThreadDpiAwarenessContext", "ptr", -3, "ptr")
 
+outPath := "{str(out_file).replace(chr(92), chr(92)*2)}"
 
-def escrever_csv(caminho_csv: str, areas: list[dict], mapa_filtrado: dict[str, list[str]]) -> str | None:
-    if not caminho_csv:
-        caminho_csv = "dados_extraidos.csv"
-    destino = Path(caminho_csv) if ":\\" in caminho_csv else (BASE_DIR / caminho_csv)
+vx := SysGet(76)
+vy := SysGet(77)
+vw := SysGet(78)
+vh := SysGet(79)
 
-    cabecalhos = [a.get("nome") or f"Coluna {i + 1}" for i, a in enumerate(areas)]
-    colunas_dados = [mapa_filtrado.get(str(i), []) for i in range(len(areas))]
-    linhas_tabela = list(zip_longest(*colunas_dados, fillvalue="")) if colunas_dados else []
+bg := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x20")
+bg.BackColor := "111111"
+WinSetTransparent(75, bg.Hwnd)
+bg.Show("x" vx " y" vy " w" vw " h" vh)
 
+sel := Gui("+AlwaysOnTop -Caption +ToolWindow +Border")
+sel.BackColor := "EA580C"
+WinSetTransparent(85, sel.Hwnd)
+
+tip := Gui("+AlwaysOnTop -Caption +ToolWindow")
+tip.BackColor := "1F2937"
+tip.SetFont("s10 Bold cFFFFFF", "Segoe UI")
+lbl := tip.AddText("w440 Center", "Arraste sobre a coluna da tabela (ESC cancela)")
+tip.Show("x" (vx + (vw // 2) - 220) " y" (vy + 18) " AutoSize NoActivate")
+
+dragging := false
+sx := 0
+sy := 0
+
+~*Esc::{{
+    try FileDelete(outPath)
+    ExitApp()
+}}
+
+~*LButton::{{
+    global dragging, sx, sy
+    MouseGetPos(&sx, &sy)
+    dragging := true
+    SetTimer(AtualizarRetangulo, 10)
+}}
+
+~*LButton Up::{{
+    global dragging, sx, sy, bg, sel, tip, outPath
+    if !dragging
+        return
+    dragging := false
+    SetTimer(AtualizarRetangulo, 0)
+    MouseGetPos(&ex, &ey)
+
+    bg.Hide()
+    sel.Hide()
+    tip.Hide()
+    Sleep(40)
+
+    x1 := Min(sx, ex)
+    y1 := Min(sy, ey)
+    x2 := Max(sx, ex)
+    y2 := Max(sy, ey)
+    w := x2 - x1
+    h := y2 - y1
+
+    if (w < 6 || h < 6) {{
+        ExitApp()
+    }}
+
+    cx := x1 + (w // 2)
+    cy := y1 + (h // 2)
+    pt := (cx & 0xFFFFFFFF) | ((cy & 0xFFFFFFFF) << 32)
+    hwndUnder := DllCall("WindowFromPoint", "int64", pt, "ptr")
+    rootHwnd := DllCall("GetAncestor", "ptr", hwndUnder, "uint", 2, "ptr")
+    if !rootHwnd
+        rootHwnd := hwndUnder
+
+    winTitle := ""
+    winX := 0
+    winY := 0
+    try {{
+        winTitle := WinGetTitle("ahk_id " rootHwnd)
+        WinGetPos(&winX, &winY, , , "ahk_id " rootHwnd)
+    }}
+
+    winTitleEsc := StrReplace(winTitle, "\\", "\\\\")
+    winTitleEsc := StrReplace(winTitleEsc, '"', '\\"')
+
+    json := "{{"
+        . '"x":' x1 ','
+        . '"y":' y1 ','
+        . '"w":' w ','
+        . '"h":' h ','
+        . '"hwnd":' rootHwnd ','
+        . '"janela_titulo":"' winTitleEsc '",'
+        . '"rel_x":' (x1 - winX) ','
+        . '"rel_y":' (y1 - winY)
+        . "}}"
+
+    FileAppend(json, outPath, "UTF-8-RAW")
+    ExitApp()
+}}
+
+AtualizarRetangulo() {{
+    global dragging, sx, sy, sel, lbl
+    if !dragging
+        return
+    MouseGetPos(&mx, &my)
+    x1 := Min(sx, mx)
+    y1 := Min(sy, my)
+    w := Max(2, Abs(mx - sx))
+    h := Max(2, Abs(my - sy))
+    sel.Show("x" x1 " y" y1 " w" w " h" h " NoActivate")
+    lbl.Text := "Seleção: " w " x " h " px  (Solte para confirmar | ESC cancela)"
+}}
+"""
     try:
-        destino.parent.mkdir(parents=True, exist_ok=True)
-        with open(destino, "w", newline="", encoding="utf-8-sig") as f:
-            writer = csv.writer(f, delimiter=";")
-            if cabecalhos:
-                writer.writerow(cabecalhos)
-            for linha in linhas_tabela:
-                writer.writerow(linha)
-        return None
-    except PermissionError:
-        return f"Arquivo '{destino.name}' está aberto em outro programa (ex: Excel). Feche-o para gravar."
-    except Exception as exc:
-        return f"Erro ao gravar CSV: {exc}"
+        ahk_file.write_text(script, encoding="utf-8")
+        subprocess.run([ahk_exe, str(ahk_file)], timeout=120)
+        if out_file.exists():
+            raw = out_file.read_text(encoding="utf-8").strip()
+            if raw:
+                return json.loads(raw)
+    except Exception:
+        pass
+    finally:
+        try:
+            ahk_file.unlink(missing_ok=True)
+            out_file.unlink(missing_ok=True)
+        except Exception:
+            pass
+    return None
+
+
+def enviar_tecla_sinal(tecla: str) -> None:
+    t = (tecla or "").strip()
+    if not t or t.lower() in ("nenhum", "none", "nao"):
+        return
+    if keyboard:
+        try:
+            keyboard.send(t.lower())
+            return
+        except Exception:
+            pass
+
+    ahk_exe = encontrar_ahk_v2()
+    if ahk_exe:
+        try:
+            cmd = f'#Requires AutoHotkey v2.0\nSend("{{{t}}}")\nExitApp()'
+            tmp = Path(tempfile.gettempdir()) / f"exttab_sig_{os.getpid()}.ahk"
+            tmp.write_text(cmd, encoding="utf-8")
+            subprocess.run([ahk_exe, str(tmp)], timeout=5)
+            tmp.unlink(missing_ok=True)
+        except Exception:
+            pass
 
 
 # ==============================================================================
-# ESTADO INTERNO ISOLADO + API LIMPA PARA O PYWEBVIEW
+# ESTADO GLOBAL DA APLICAÇÃO E ORQUESTRADOR DE LEITURA
 # ==============================================================================
+class RuntimeState:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.window: Optional[webview.Window] = None
+        self.projeto_nome: str = str(CONFIG.get("ultimo_projeto") or "Leitura 1")
+        self.leituras: List[LeituraTab] = [LeituraTab(id="leitura_1", nome="Leitura 1")]
+        self.leitura_ativa_id: str = "leitura_1"
+        self.em_execucao: bool = False
+        self.lendo_agora: bool = False
+        self.status_texto: str = "Parado"
+        self.ultimo_log: str = ""
+        self._hotkeys_registradas: List[Any] = []
 
-def _sanitizar_dados_para_disco(dados: dict) -> dict:
-    copia = json.loads(json.dumps(dados))
+    def leitura_ativa(self) -> LeituraTab:
+        with self.lock:
+            for lt in self.leituras:
+                if lt.id == self.leitura_ativa_id:
+                    return lt
+            if not self.leituras:
+                self.leituras.append(LeituraTab(id="leitura_1", nome="Leitura 1"))
+            self.leitura_ativa_id = self.leituras[0].id
+            return self.leituras[0]
 
-    def limpar_tabs(lista_tabs: list[dict]) -> None:
-        for t in lista_tabs:
-            for a in t.get("areas") or []:
-                a.pop("preview", None)
+    def salvar_projeto_disco(self, nome_projeto: Optional[str] = None) -> str:
+        with self.lock:
+            if nome_projeto:
+                self.projeto_nome = nome_projeto.strip() or self.projeto_nome
+            seguro = re.sub(r'[\\/:*?"<>|]+', "_", self.projeto_nome).strip() or "Projeto_ExtTab"
+            destino = PROJETOS_DIR / f"{seguro}.json"
+            payload = {
+                "projeto_nome": self.projeto_nome,
+                "atualizado_em": datetime.now().isoformat(timespec="seconds"),
+                "leitura_ativa_id": self.leitura_ativa_id,
+                "leituras": [lt.to_dict() for lt in self.leituras],
+            }
+            destino.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            CONFIG["ultimo_projeto"] = self.projeto_nome
+            salvar_config(CONFIG)
+            return str(destino)
 
-    if isinstance(copia.get("tabs"), list):
-        limpar_tabs(copia["tabs"])
+    def carregar_projeto_disco(self, nome_projeto: str) -> bool:
+        seguro = re.sub(r'[\\/:*?"<>|]+', "_", (nome_projeto or "").strip())
+        arq = PROJETOS_DIR / f"{seguro}.json"
+        if not arq.exists():
+            return False
+        try:
+            data = json.loads(arq.read_text(encoding="utf-8"))
+            with self.lock:
+                self.projeto_nome = str(data.get("projeto_nome") or seguro)
+                self.leituras = [LeituraTab.from_dict(x) for x in data.get("leituras", [])]
+                if not self.leituras:
+                    self.leituras = [LeituraTab(id="leitura_1", nome="Leitura 1")]
+                self.leitura_ativa_id = str(data.get("leitura_ativa_id") or self.leituras[0].id)
+            CONFIG["ultimo_projeto"] = self.projeto_nome
+            salvar_config(CONFIG)
+            self.rebind_hotkeys()
+            return True
+        except Exception:
+            return False
 
-    if isinstance(copia.get("projetosSalvos"), list):
-        for p in copia["projetosSalvos"]:
-            tc = p.get("tabConfig")
-            if isinstance(tc, dict) and isinstance(tc.get("areas"), list):
-                for a in tc["areas"]:
-                    a.pop("preview", None)
+    def exportar_csv_leitura(self, lt: LeituraTab) -> str:
+        sep = str(CONFIG.get("csv_separador") or ";")
+        incluir_cab = bool(CONFIG.get("incluir_cabecalho_csv", True))
+        caminho = Path(str(CONFIG.get("export_csv_path") or (EXPORTS_DIR / "saida_exttab.csv")))
+        caminho.parent.mkdir(parents=True, exist_ok=True)
 
-    return copia
+        max_linhas = max((len(c.valores) for c in lt.colunas), default=0)
+        with caminho.open("w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f, delimiter=sep)
+            if incluir_cab and lt.colunas:
+                writer.writerow([c.nome for c in lt.colunas])
+            for row_idx in range(max_linhas):
+                writer.writerow(
+                    [c.valores[row_idx] if row_idx < len(c.valores) else "" for c in lt.colunas]
+                )
+        return str(caminho)
 
+    def executar_leitura_tab(self, leitura_id: Optional[str] = None, enviar_sinal_final: bool = False) -> Dict[str, Any]:
+        with self.lock:
+            if self.lendo_agora:
+                return {"ok": False, "erro": "Já existe uma leitura em andamento."}
+            self.lendo_agora = True
+            self.status_texto = "Lendo..."
 
-class _RuntimeState:
-    def __init__(self):
-        self.window = None
-        self.lock = threading.Lock()
-        self.rodando = False
-        self.stop_event = threading.Event()
-        self.fase = "Parado"
-        self.erro_csv = ""
-        self.tab_em_execucao: str | None = None
-        self.textos_por_coluna: dict[str, list[str]] = {}
-        self.textos_brutos_por_coluna: dict[str, list[str]] = {}
-        self.confirmar_saida_motivo: str | None = None
-        self.forcar_fechamento = False
-        self.state_cache: dict = {"tabs": [], "activeTabId": None, "projetosSalvos": []}
+        try:
+            lt = self.leitura_ativa()
+            if leitura_id:
+                for item in self.leituras:
+                    if item.id == leitura_id:
+                        lt = item
+                        break
 
-
-_RT = _RuntimeState()
-
-
-class ExtTabAPI:
-    """Classe exposta ao JS sem atributos complexos para evitar falhas de serialização no pywebview."""
-
-    def _ler_arquivo_config(self) -> dict | None:
-        for caminho in (CONFIG_PATH, FALLBACK_CONFIG_PATH, LEGACY_CONFIG_PATH):
-            if caminho.exists():
-                try:
-                    dados = json.loads(caminho.read_text(encoding="utf-8"))
-                    if isinstance(dados, dict):
-                        return dados
-                except Exception:
+            for col in lt.colunas:
+                img = capturar_regiao_tela(
+                    col.x,
+                    col.y,
+                    col.w,
+                    col.h,
+                    hwnd=col.hwnd,
+                    janela_titulo=col.janela_titulo,
+                    rel_x=col.rel_x,
+                    rel_y=col.rel_y,
+                )
+                if img is None:
                     continue
-        return None
+                col.preview_data_url = imagem_para_data_url(img)
+                brutas = executar_ocr_coluna(img, col.tipo_dado)
+                col.valores = processar_linhas_coluna(brutas, col.mascara, col.manter_sem_padrao)
 
-    def carregar_config(self) -> dict:
-        dados = self._ler_arquivo_config()
-        if dados:
-            _RT.state_cache = {
-                "tabs": dados.get("tabs") or [],
-                "activeTabId": dados.get("activeTabId"),
-                "projetosSalvos": dados.get("projetosSalvos") or [],
-            }
-            return _RT.state_cache
-        return {"tabs": [], "activeTabId": None, "projetosSalvos": []}
+            if CONFIG.get("auto_export_csv", True) and lt.colunas:
+                self.exportar_csv_leitura(lt)
 
-    def salvar_config(self, dados: dict) -> dict:
-        if not isinstance(dados, dict):
-            return {"ok": False, "erro": "Dados inválidos."}
+            if enviar_sinal_final and lt.tecla_fim:
+                enviar_tecla_sinal(lt.tecla_fim)
 
-        _RT.state_cache = dados
-        limpo = _sanitizar_dados_para_disco({
-            "tabs": dados.get("tabs") or [],
-            "activeTabId": dados.get("activeTabId"),
-            "projetosSalvos": dados.get("projetosSalvos") or [],
-        })
-        conteudo = json.dumps(limpo, ensure_ascii=False, indent=2)
+            with self.lock:
+                self.status_texto = "Executando" if self.em_execucao else "Parado"
+                self.ultimo_log = f"Leitura '{lt.nome}' concluída às {datetime.now().strftime('%H:%M:%S')}"
 
-        for destino in (CONFIG_PATH, FALLBACK_CONFIG_PATH):
-            try:
-                destino.parent.mkdir(parents=True, exist_ok=True)
-                destino.write_text(conteudo, encoding="utf-8")
-                return {"ok": True, "caminho": str(destino)}
-            except Exception:
-                continue
-
-        return {"ok": False, "erro": f"Sem permissão de escrita em {CONFIG_PATH}."}
-
-    def obter_caminho_base(self) -> str:
-        return str(BASE_DIR)
-
-    def listar_janelas(self) -> list[dict]:
-        return listar_janelas_abertas("ExtTab")
-
-    def listar_scripts_ahk(self) -> list[dict]:
-        return listar_scripts_ahk_ativos()
-
-    def focar_janela_teste(self, hwnd: int, titulo: str = "") -> bool:
-        alvo = resolver_hwnd(int(hwnd or 0), titulo)
-        return focar_janela(alvo)
-
-    def abrir_window_spy(self) -> dict:
-        """Abre o WindowSpy.ahk oficial do AutoHotkey se estiver instalado."""
-        if not AHK_EXE:
-            return {"ok": False, "erro": "AutoHotkey v2 não encontrado no sistema."}
-        if not WINSPY_AHK or not Path(WINSPY_AHK).is_file():
-            return {"ok": False, "erro": "Arquivo WindowSpy.ahk não encontrado na pasta do AutoHotkey."}
-        try:
-            subprocess.Popen([AHK_EXE, WINSPY_AHK])
-            return {"ok": True}
-        except Exception as exc:
-            return {"ok": False, "erro": f"Falha ao abrir Window Spy: {exc}"}
-
-    def testar_leitura_coluna(self, area: dict, modo_captura: str = "segundo_plano") -> dict:
-        try:
-            img = capturar_regiao_area(area, modo_captura=modo_captura)
-            if img is None:
-                return {"ok": False, "erro": "Não foi possível capturar a região da coluna."}
-
-            preview_b64 = imagem_para_base64(img)
-            brutos = extrair_linhas_ocr(img, tipo_leitura=area.get("tipoLeitura", "padrao"))
-            filtrados = aplicar_mascara_linhas(
-                brutos,
-                area.get("filtro", ""),
-                area.get("manterSemPadrao", True) is not False,
-            )
-            if ULTIMO_ERRO_OCR:
-                _RT.erro_csv = ULTIMO_ERRO_OCR
-
-            return {
-                "ok": True,
-                "aviso": ULTIMO_ERRO_OCR,
-                "preview": preview_b64,
-                "textosBrutos": brutos,
-                "textos": filtrados,
-            }
-        except Exception as exc:
-            return {"ok": False, "erro": f"Erro ao ler coluna: {exc}"}
-
-    def selecionar_com_ahk(
-        self,
-        hwnd: int = 0,
-        titulo: str = "",
-        filtro: str = "",
-        manter_sem_padrao: bool = True,
-        tipo_leitura: str = "padrao",
-        modo_captura: str = "segundo_plano",
-    ) -> dict:
-        """Minimiza o ExtTab ou foca a janela escolhida na lista e ativa o seletor WinSpy AHK."""
-        if not AHK_EXE or not Path(AHK_EXE).is_file():
-            return {
-                "ok": False,
-                "erro": "AutoHotkey v2 não encontrado. Instale o AutoHotkey v2 para usar a seleção via WinSpy.",
-            }
-
-        janela_foi_minimizada = False
-        try:
-            hwnd_escolhido = int(hwnd or 0)
-            if hwnd_escolhido:
-                alvo_foco = resolver_hwnd(hwnd_escolhido, titulo)
-                if alvo_foco:
-                    focar_janela(alvo_foco)
-            elif _RT.window:
+            if self.window:
                 try:
-                    _RT.window.minimize()
-                    janela_foi_minimizada = True
-                    time.sleep(0.18)
+                    self.window.evaluate_js("window.__exttabAtualizarUI && window.__exttabAtualizarUI()")
                 except Exception:
                     pass
 
-            sel = _selecionar_com_winspy_ahk()
-            if not sel or not sel.get("ok"):
-                return {"ok": False}
+            return {"ok": True, "leitura": lt.to_dict()}
+        except Exception as exc:
+            return {"ok": False, "erro": str(exc)}
+        finally:
+            with self.lock:
+                self.lendo_agora = False
 
-            alvo_hwnd = hwnd_escolhido or int(sel.get("hwnd") or 0)
-            alvo_hwnd = resolver_hwnd(alvo_hwnd, titulo or sel.get("winTitulo", ""), sel.get("ahkClass", ""))
-            alvo_titulo = obter_titulo_janela(alvo_hwnd) or sel.get("winTitulo") or titulo or "Janela vinculada"
-            ahk_class = sel.get("ahkClass") or obter_classe_janela(alvo_hwnd)
+    def rebind_hotkeys(self) -> None:
+        if not keyboard:
+            return
+        with self.lock:
+            for hk in self._hotkeys_registradas:
+                try:
+                    keyboard.remove_hotkey(hk)
+                except Exception:
+                    pass
+            self._hotkeys_registradas.clear()
 
-            area_captura = {
-                "hwnd": alvo_hwnd,
-                "ctrlHwnd": int(sel.get("ctrlHwnd") or 0),
-                "classNN": sel.get("classNN") or "",
-                "ahkClass": ahk_class,
-                "winTitulo": alvo_titulo,
-                "left": int(sel["left"]),
-                "top": int(sel["top"]),
-                "right": int(sel["right"]),
-                "bottom": int(sel["bottom"]),
-                "relLeft": sel.get("relLeft"),
-                "relTop": sel.get("relTop"),
-                "relRight": sel.get("relRight"),
-                "relBottom": sel.get("relBottom"),
-                "clientLeft": sel.get("clientLeft"),
-                "clientTop": sel.get("clientTop"),
-                "clientRight": sel.get("clientRight"),
-                "clientBottom": sel.get("clientBottom"),
-            }
+            for lt in self.leituras:
+                tecla = (lt.tecla_inicio or "").strip().lower()
+                if not tecla or tecla in ("nenhum", "none"):
+                    continue
+                lid = lt.id
 
-            recorte = capturar_regiao_area(area_captura, modo_captura=modo_captura)
-            if recorte is None:
-                recorte = ImageGrab.grab(
-                    bbox=(area_captura["left"], area_captura["top"], area_captura["right"], area_captura["bottom"]),
-                    all_screens=True,
-                )
+                def _on_trigger(target_id: str = lid) -> None:
+                    threading.Thread(
+                        target=self.executar_leitura_tab,
+                        args=(target_id, True),
+                        daemon=True,
+                    ).start()
 
-            preview_b64 = imagem_para_base64(recorte)
-            brutos = extrair_linhas_ocr(recorte, tipo_leitura=tipo_leitura)
-            filtrados = aplicar_mascara_linhas(brutos, filtro, manter_sem_padrao)
+                try:
+                    h = keyboard.add_hotkey(tecla, _on_trigger, suppress=False)
+                    self._hotkeys_registradas.append(h)
+                except Exception:
+                    pass
 
-            if ULTIMO_ERRO_OCR:
-                _RT.erro_csv = ULTIMO_ERRO_OCR
 
+_RT = RuntimeState()
+
+
+# ==============================================================================
+# API EXPOSTA PARA A INTERFACE (PYWEBVIEW JS BRIDGE)
+# ==============================================================================
+class ExtTabApi:
+    def obter_estado_inicial(self) -> Dict[str, Any]:
+        tess = encontrar_tesseract()
+        ahk = encontrar_ahk_v2()
+        projetos = sorted(p.stem for p in PROJETOS_DIR.glob("*.json"))
+        with _RT.lock:
             return {
-                "ok": True,
-                "aviso": ULTIMO_ERRO_OCR,
-                "hwnd": int(alvo_hwnd or 0),
-                "ctrlHwnd": area_captura["ctrlHwnd"],
-                "classNN": area_captura["classNN"],
-                "ahkClass": ahk_class,
-                "winTitulo": alvo_titulo,
-                "left": area_captura["left"],
-                "top": area_captura["top"],
-                "right": area_captura["right"],
-                "bottom": area_captura["bottom"],
-                "relLeft": area_captura["relLeft"],
-                "relTop": area_captura["relTop"],
-                "relRight": area_captura["relRight"],
-                "relBottom": area_captura["relBottom"],
-                "clientLeft": area_captura["clientLeft"],
-                "clientTop": area_captura["clientTop"],
-                "clientRight": area_captura["clientRight"],
-                "clientBottom": area_captura["clientBottom"],
-                "preview": preview_b64,
-                "textosBrutos": brutos,
-                "textos": filtrados,
+                "projeto_nome": _RT.projeto_nome,
+                "leituras": [lt.to_dict() for lt in _RT.leituras],
+                "leitura_ativa_id": _RT.leitura_ativa_id,
+                "em_execucao": _RT.em_execucao,
+                "status_texto": _RT.status_texto,
+                "ultimo_log": _RT.ultimo_log,
+                "tesseract_ok": bool(tess),
+                "tesseract_path": tess or "",
+                "ahk_ok": bool(ahk),
+                "ahk_path": ahk or "",
+                "projetos_salvos": projetos,
+                "config": dict(CONFIG),
+                "janelas": listar_janelas_abertas(),
             }
+
+    def listar_janelas(self) -> List[Dict[str, Any]]:
+        return listar_janelas_abertas()
+
+    def focar_janela_alvo(self, hwnd: int = 0, titulo: str = "") -> Dict[str, Any]:
+        ok = focar_janela(int(hwnd or 0), str(titulo or ""))
+        return {"ok": ok}
+
+    def selecionar_com_ahk(
+        self,
+        nome_coluna: str = "",
+        janela_hwnd: int = 0,
+        janela_titulo: str = "",
+        tipo_dado: str = "padrao",
+        mascara: str = "",
+        manter_sem_padrao: bool = True,
+    ) -> Dict[str, Any]:
+        janela_foi_minimizada = False
+        try:
+            if _RT.window:
+                try:
+                    _RT.window.minimize()
+                    janela_foi_minimizada = True
+                    time.sleep(0.22)
+                except Exception:
+                    pass
+
+            sel = executar_seletor_winspy_ahk()
+            if not sel:
+                return {"ok": False, "cancelado": True, "erro": "Seleção cancelada ou AutoHotkey v2 não encontrado."}
+
+            x = int(sel["x"])
+            y = int(sel["y"])
+            w = max(6, int(sel["w"]))
+            h = max(6, int(sel["h"]))
+
+            hwnd_final = int(janela_hwnd or 0) or int(sel.get("hwnd") or 0)
+            titulo_final = (janela_titulo or "").strip() or str(sel.get("janela_titulo") or "").strip()
+            rel_x = sel.get("rel_x")
+            rel_y = sel.get("rel_y")
+
+            img = capturar_regiao_tela(
+                x,
+                y,
+                w,
+                h,
+                hwnd=hwnd_final,
+                janela_titulo=titulo_final,
+                rel_x=rel_x,
+                rel_y=rel_y,
+            )
+            if img is None:
+                return {"ok": False, "erro": "Não foi possível capturar a região selecionada."}
+
+            lt = _RT.leitura_ativa()
+            idx_num = len(lt.colunas) + 1
+            nome_final = (nome_coluna or "").strip() or f"Coluna {idx_num}"
+
+            brutas = executar_ocr_coluna(img, tipo_dado)
+            valores = processar_linhas_coluna(brutas, mascara, manter_sem_padrao)
+
+            col = ColunaConfig(
+                id=f"col_{int(time.time() * 1000)}_{idx_num}",
+                nome=nome_final,
+                x=x,
+                y=y,
+                w=w,
+                h=h,
+                hwnd=hwnd_final,
+                janela_titulo=titulo_final,
+                rel_x=int(rel_x) if rel_x is not None else None,
+                rel_y=int(rel_y) if rel_y is not None else None,
+                tipo_dado=tipo_dado,
+                mascara=mascara,
+                manter_sem_padrao=bool(manter_sem_padrao),
+                preview_data_url=imagem_para_data_url(img),
+                valores=valores,
+            )
+
+            with _RT.lock:
+                lt.colunas.append(col)
+
+            return {"ok": True, "coluna": col.to_dict(), "leitura": lt.to_dict()}
         except Exception as exc:
             return {"ok": False, "erro": f"Falha ao processar captura WinSpy: {exc}"}
         finally:
@@ -1698,295 +1309,750 @@ class ExtTabAPI:
                 except Exception:
                     pass
 
-    def aplicar_filtro_preview(self, brutos: list[str], filtro: str, manter_sem_padrao: bool = True) -> list[str]:
-        return aplicar_mascara_linhas(brutos or [], filtro, manter_sem_padrao)
-
-    def sincronizar_csv_tab(
+    def atualizar_coluna(
         self,
-        tab_id: str,
-        csv_nome: str,
-        areas: list[dict],
-        mapa_filtrado: dict[str, list[str]],
-        mapa_bruto: dict[str, list[str]],
-    ) -> dict:
-        erro = escrever_csv(csv_nome, areas or [], mapa_filtrado or {})
-        _RT.erro_csv = erro or ULTIMO_ERRO_OCR
-        return {"ok": erro is None, "erro": erro}
+        coluna_id: str,
+        nome: Optional[str] = None,
+        janela_hwnd: Optional[int] = None,
+        janela_titulo: Optional[str] = None,
+        tipo_dado: Optional[str] = None,
+        mascara: Optional[str] = None,
+        manter_sem_padrao: Optional[bool] = None,
+        reler: bool = True,
+    ) -> Dict[str, Any]:
+        lt = _RT.leitura_ativa()
+        alvo = next((c for c in lt.colunas if c.id == coluna_id), None)
+        if not alvo:
+            return {"ok": False, "erro": "Coluna não encontrada."}
 
-    def limpar_dados_tab(self, tab_id: str, csv_nome: str, areas: list[dict]) -> dict:
-        if _RT.tab_em_execucao == tab_id:
-            _RT.textos_por_coluna = {}
-            _RT.textos_brutos_por_coluna = {}
-        erro = escrever_csv(csv_nome, areas or [], {})
-        _RT.erro_csv = erro or ""
-        return {"ok": erro is None, "erro": erro}
+        if nome is not None and nome.strip():
+            alvo.nome = nome.strip()
+        if janela_hwnd is not None:
+            alvo.hwnd = int(janela_hwnd)
+        if janela_titulo is not None:
+            alvo.janela_titulo = janela_titulo.strip()
+        if tipo_dado is not None:
+            alvo.tipo_dado = tipo_dado
+        if mascara is not None:
+            alvo.mascara = mascara
+        if manter_sem_padrao is not None:
+            alvo.manter_sem_padrao = bool(manter_sem_padrao)
 
-    def abrir_csv(self, csv_nome: str) -> dict:
-        if not csv_nome:
-            csv_nome = "dados_extraidos.csv"
-        caminho = Path(csv_nome) if ":\\" in csv_nome else (BASE_DIR / csv_nome)
-        if not caminho.exists():
-            caminho.write_text("", encoding="utf-8-sig")
-        try:
-            os.startfile(str(caminho))
-            return {"ok": True}
-        except Exception as exc:
-            return {"ok": False, "erro": f"Não foi possível abrir o CSV: {exc}"}
+        if reler:
+            img = capturar_regiao_tela(
+                alvo.x,
+                alvo.y,
+                alvo.w,
+                alvo.h,
+                hwnd=alvo.hwnd,
+                janela_titulo=alvo.janela_titulo,
+                rel_x=alvo.rel_x,
+                rel_y=alvo.rel_y,
+            )
+            if img is not None:
+                alvo.preview_data_url = imagem_para_data_url(img)
+                brutas = executar_ocr_coluna(img, alvo.tipo_dado)
+                alvo.valores = processar_linhas_coluna(brutas, alvo.mascara, alvo.manter_sem_padrao)
 
-    def iniciar_loop(self, tab_id: str, tab_config: dict, full_state: dict | None = None) -> dict:
-        if full_state:
-            self.salvar_config(full_state)
+        return {"ok": True, "leitura": lt.to_dict()}
 
-        areas = tab_config.get("areas") or []
-        if not areas:
-            return {"ok": False, "erro": "Adicione pelo menos uma coluna antes de iniciar a leitura."}
-
+    def remover_coluna(self, coluna_id: str) -> Dict[str, Any]:
+        lt = _RT.leitura_ativa()
         with _RT.lock:
-            if _RT.rodando:
-                return {"ok": False, "erro": "Já existe uma leitura em andamento."}
-            _RT.rodando = True
-            _RT.stop_event.clear()
-            _RT.tab_em_execucao = tab_id
-            _RT.fase = "Iniciando..."
-            _RT.erro_csv = ""
-            _RT.textos_por_coluna = {str(i): [] for i in range(len(areas))}
-            _RT.textos_brutos_por_coluna = {str(i): [] for i in range(len(areas))}
+            lt.colunas = [c for c in lt.colunas if c.id != coluna_id]
+        return {"ok": True, "leitura": lt.to_dict()}
 
-        t = threading.Thread(target=_executar_worker_loop, args=(tab_id, tab_config), daemon=True)
-        t.start()
-        return {"ok": True}
-
-    def parar_loop(self) -> bool:
-        _RT.stop_event.set()
-        _RT.fase = "Parando..."
-        return True
-
-    def obter_status(self, tab_id: str) -> dict:
-        motivo = _RT.confirmar_saida_motivo
-        _RT.confirmar_saida_motivo = None
-        return {
-            "rodando": _RT.rodando,
-            "fase": _RT.fase,
-            "erro_csv": _RT.erro_csv,
-            "tab_em_execucao": _RT.tab_em_execucao,
-            "textos_por_coluna": _RT.textos_por_coluna if _RT.tab_em_execucao == tab_id else None,
-            "textos_brutos_por_coluna": _RT.textos_brutos_por_coluna if _RT.tab_em_execucao == tab_id else None,
-            "confirmar_saida_motivo": motivo,
-        }
-
-    def confirmar_fechamento(self, projetos_salvos: list[dict]) -> bool:
-        _RT.stop_event.set()
-        self.salvar_config({
-            "tabs": _RT.state_cache.get("tabs") or [],
-            "activeTabId": _RT.state_cache.get("activeTabId"),
-            "projetosSalvos": projetos_salvos or [],
-        })
-        _RT.forcar_fechamento = True
-        if _RT.window:
-            threading.Thread(target=_RT.window.destroy, daemon=True).start()
-        return True
-
-
-def _executar_worker_loop(tab_id: str, tab_config: dict) -> None:
-    areas = tab_config.get("areas") or []
-    csv_nome = tab_config.get("csv") or "dados_extraidos.csv"
-    modo_captura = tab_config.get("modoCaptura") or "segundo_plano"
-    modo_loop = tab_config.get("modoLoop") or "continuo"
-    acao = tab_config.get("acao") or "pagedown"
-    pausa = max(0.2, float(tab_config.get("pausa") or 1.5))
-    espera_topo = max(0.5, float(tab_config.get("esperaTopo") or 2.0))
-    minimizar = bool(tab_config.get("minimizar"))
-    tecla_conclusao = tab_config.get("teclaConclusao") or "none"
-    pausar_ahk_alvo = tab_config.get("pausarAhkAlvo") or "none"
-
-    scripts_pausados = pausar_scripts_ahk(pausar_ahk_alvo)
-
-    if minimizar and _RT.window:
-        try:
-            _RT.window.minimize()
-        except Exception:
-            pass
-
-    try:
-        while not _RT.stop_event.is_set():
-            acumulado_bruto: list[list[str]] = []
-            paginas_sem_novidade = 0
-
-            while not _RT.stop_event.is_set():
-                _RT.fase = f"Lendo página ({len(acumulado_bruto)} linhas)..."
-                pagina_colunas_bruto: list[list[str]] = []
-
-                for area in areas:
-                    if _RT.stop_event.is_set():
-                        break
-                    img_col = capturar_regiao_area(area, modo_captura=modo_captura)
-                    if img_col is None:
-                        pagina_colunas_bruto.append([])
-                        continue
-                    linhas_col = extrair_linhas_ocr(
-                        img_col,
-                        tipo_leitura=area.get("tipoLeitura", "padrao"),
-                    )
-                    pagina_colunas_bruto.append(linhas_col)
-
-                if _RT.stop_event.is_set():
-                    break
-
-                pagina_linhas = (
-                    [list(r) for r in zip_longest(*pagina_colunas_bruto, fillvalue="")]
-                    if pagina_colunas_bruto
-                    else []
-                )
-
-                acumulado_bruto, houve_novas = _mesclar_com_sobreposicao(acumulado_bruto, pagina_linhas)
-
-                mapa_bruto: dict[str, list[str]] = {}
-                mapa_filtrado: dict[str, list[str]] = {}
-                for idx_c, area in enumerate(areas):
-                    col_b = [row[idx_c] for row in acumulado_bruto if idx_c < len(row) and row[idx_c].strip()]
-                    mapa_bruto[str(idx_c)] = col_b
-                    mapa_filtrado[str(idx_c)] = aplicar_mascara_linhas(
-                        col_b,
-                        area.get("filtro", ""),
-                        area.get("manterSemPadrao", True) is not False,
-                    )
-
-                _RT.textos_brutos_por_coluna = mapa_bruto
-                _RT.textos_por_coluna = mapa_filtrado
-
-                erro = escrever_csv(csv_nome, areas, mapa_filtrado)
-                _RT.erro_csv = erro or ULTIMO_ERRO_OCR
-
-                if acao == "none":
-                    break
-
-                if not houve_novas:
-                    paginas_sem_novidade += 1
-                else:
-                    paginas_sem_novidade = 0
-
-                if paginas_sem_novidade >= 2:
-                    break
-
-                _RT.fase = "Rolando tabela..."
-                rolar_tabela(areas[0], acao=acao, modo_captura=modo_captura, direcao="baixo")
-                if _RT.stop_event.wait(pausa):
-                    break
-
-            if _RT.stop_event.is_set() or modo_loop == "unica":
-                break
-
-            _RT.fase = "Voltando ao topo..."
-            for _ in range(12):
-                if _RT.stop_event.is_set():
-                    break
-                rolar_tabela(areas[0], acao=acao, modo_captura=modo_captura, direcao="cima")
-                time.sleep(0.08)
-
-            _RT.fase = f"Aguardando no topo ({espera_topo:.1f}s)..."
-            if _RT.stop_event.wait(espera_topo):
-                break
-
-    finally:
-        despausar_scripts_ahk(scripts_pausados)
-
-        if not _RT.stop_event.is_set() and tecla_conclusao != "none":
-            time.sleep(0.1)
-            disparar_atalho_teclado(tecla_conclusao)
-
-        if minimizar and _RT.window:
-            try:
-                _RT.window.restore()
-            except Exception:
-                pass
-
+    def limpar_todas_colunas(self) -> Dict[str, Any]:
+        lt = _RT.leitura_ativa()
         with _RT.lock:
-            _RT.rodando = False
-            _RT.fase = "Parado"
+            lt.colunas.clear()
+        return {"ok": True, "leitura": lt.to_dict()}
 
+    def limpar_dados_extraidos(self) -> Dict[str, Any]:
+        lt = _RT.leitura_ativa()
+        with _RT.lock:
+            for c in lt.colunas:
+                c.valores.clear()
+        return {"ok": True, "leitura": lt.to_dict()}
 
-def _verificar_antes_de_fechar() -> bool:
-    api = ExtTabAPI()
-    api.salvar_config(_RT.state_cache)
-    _RT.stop_event.set()
-    return True
+    def ler_agora(self) -> Dict[str, Any]:
+        return _RT.executar_leitura_tab(enviar_sinal_final=False)
+
+    def nova_leitura(self) -> Dict[str, Any]:
+        with _RT.lock:
+            num = len(_RT.leituras) + 1
+            nova = LeituraTab(id=f"leitura_{int(time.time() * 1000)}_{num}", nome=f"Leitura {num}")
+            _RT.leituras.append(nova)
+            _RT.leitura_ativa_id = nova.id
+        _RT.rebind_hotkeys()
+        return self.obter_estado_inicial()
+
+    def selecionar_leitura(self, leitura_id: str) -> Dict[str, Any]:
+        with _RT.lock:
+            _RT.leitura_ativa_id = leitura_id
+        return self.obter_estado_inicial()
+
+    def remover_leitura(self, leitura_id: str) -> Dict[str, Any]:
+        with _RT.lock:
+            if len(_RT.leituras) <= 1:
+                return {"ok": False, "erro": "Mantenha ao menos uma leitura."}
+            _RT.leituras = [lt for lt in _RT.leituras if lt.id != leitura_id]
+            _RT.leitura_ativa_id = _RT.leituras[0].id
+        _RT.rebind_hotkeys()
+        return self.obter_estado_inicial()
+
+    def atualizar_gatilhos_leitura(self, tecla_inicio: str, tecla_fim: str) -> Dict[str, Any]:
+        lt = _RT.leitura_ativa()
+        lt.tecla_inicio = (tecla_inicio or "F2").strip()
+        lt.tecla_fim = (tecla_fim or "F3").strip()
+        _RT.rebind_hotkeys()
+        return {"ok": True, "leitura": lt.to_dict()}
+
+    def salvar_projeto(self, nome: str = "") -> Dict[str, Any]:
+        arq = _RT.salvar_projeto_disco(nome or _RT.projeto_nome)
+        projetos = sorted(p.stem for p in PROJETOS_DIR.glob("*.json"))
+        return {"ok": True, "arquivo": arq, "projetos_salvos": projetos}
+
+    def carregar_projeto(self, nome: str) -> Dict[str, Any]:
+        ok = _RT.carregar_projeto_disco(nome)
+        if not ok:
+            return {"ok": False, "erro": "Projeto não encontrado."}
+        return {"ok": True, "estado": self.obter_estado_inicial()}
+
+    def exportar_csv(self) -> Dict[str, Any]:
+        lt = _RT.leitura_ativa()
+        arq = _RT.exportar_csv_leitura(lt)
+        return {"ok": True, "arquivo": arq}
+
+    def gerar_script_ahk_integracao(self) -> Dict[str, Any]:
+        lt = _RT.leitura_ativa()
+        csv_path = str(CONFIG.get("export_csv_path") or (EXPORTS_DIR / "saida_exttab.csv"))
+        t_ini = lt.tecla_inicio or "F2"
+        t_fim = lt.tecla_fim or "F3"
+        script = f"""; Script de integração gerado pelo ExtTab — {lt.nome}
+#Requires AutoHotkey v2.0
+#SingleInstance Force
+
+; Pressione Ctrl+Alt+L para disparar a leitura do ExtTab ({t_ini}) e aguardar o sinal ({t_fim})
+^!l::{{
+    Send("{{{t_ini}}}")
+    if KeyWait("{t_fim}", "D T10") {{
+        Sleep(120)
+        csvTexto := FileRead("{csv_path}", "UTF-8")
+        MsgBox("Leitura concluída! Linhas lidas:`n`n" csvTexto)
+    }} else {{
+        MsgBox("Tempo esgotado aguardando sinal {t_fim} do ExtTab.")
+    }}
+}}
+"""
+        return {"ok": True, "script": script}
 
 
 # ==============================================================================
-# MONITOR GLOBAL DE TECLAS DE ATALHO (F2..F12 E ESC PARA PARAR)
+# INTERFACE HTML/CSS/JS INTEGRADA (TEMA CLARO / LARANJA TERRACOTA EXTTAB)
 # ==============================================================================
+HTML_UI = """<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<title>ExtTab — Extrator de Tabelas</title>
+<style>
+  :root {
+    --bg: #f6f4f1;
+    --card: #ffffff;
+    --card-soft: #faf8f5;
+    --border: #e5dfd7;
+    --accent: #e05a1b;
+    --accent-hover: #c94d12;
+    --accent-soft: #fff1ea;
+    --text: #26221e;
+    --muted: #6f6860;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; font-family: "Segoe UI", system-ui, sans-serif; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    padding: 14px;
+  }
+  .topbar {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 38px; height: 38px; border-radius: 10px;
+    background: var(--accent); color: #fff;
+    font-weight: 800; display: grid; place-items: center; font-size: 16px;
+  }
+  .brand h1 { margin: 0; font-size: 17px; }
+  .brand p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+  .pill {
+    padding: 6px 12px; border-radius: 999px;
+    border: 1px solid var(--border); background: var(--card-soft);
+    font-size: 12px; font-weight: 600; color: var(--muted);
+  }
+  .tabs-bar {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 8px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .tabs-left, .tabs-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .tab-btn {
+    border: 1px solid var(--border); background: var(--card-soft);
+    padding: 6px 12px; border-radius: 8px; cursor: pointer;
+    font-weight: 600; font-size: 12.5px; color: var(--text);
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .tab-btn.active {
+    border-color: var(--accent); background: var(--accent-soft); color: var(--accent);
+  }
+  .btn {
+    border: 1px solid var(--border); background: var(--card);
+    padding: 7px 12px; border-radius: 8px; cursor: pointer;
+    font-weight: 600; font-size: 12.5px; color: var(--text);
+  }
+  .btn:hover { background: #f2ede7; }
+  .btn-primary {
+    background: var(--accent); color: #fff; border-color: var(--accent);
+    width: 100%; padding: 11px 14px; font-size: 13.5px;
+  }
+  .btn-primary:hover { background: var(--accent-hover); }
+  .grid {
+    display: grid;
+    grid-template-columns: 350px 1fr;
+    gap: 14px;
+    align-items: start;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px;
+    margin-bottom: 12px;
+  }
+  .card-title {
+    font-size: 12.5px; font-weight: 800; letter-spacing: 0.4px;
+    color: var(--accent); text-transform: uppercase;
+    margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center;
+  }
+  label { display: block; font-size: 12px; font-weight: 600; margin: 10px 0 5px; }
+  input[type="text"], select {
+    width: 100%; padding: 8px 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--card-soft);
+    font-size: 13px; color: var(--text);
+  }
+  .row-inline { display: flex; gap: 6px; align-items: center; }
+  .hint-box {
+    margin-top: 8px; padding: 8px 10px; border-radius: 8px;
+    background: #f8f5f0; border: 1px dashed #d8cfc3;
+    font-size: 11.5px; color: var(--muted); line-height: 1.45;
+  }
+  .badge-key {
+    background: var(--accent-soft); color: var(--accent);
+    padding: 1px 5px; border-radius: 4px; font-weight: 700;
+  }
+  .chk-row {
+    display: flex; align-items: center; gap: 8px;
+    margin: 10px 0 12px; font-size: 12.5px; font-weight: 600;
+  }
+  .cols-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 12px;
+  }
+  .col-card {
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    padding: 11px;
+    background: var(--card-soft);
+    cursor: pointer;
+  }
+  .col-card.selected { border-color: var(--accent); background: #fff9f5; }
+  .col-head {
+    display: flex; justify-content: space-between; align-items: center; gap: 6px;
+    margin-bottom: 8px;
+  }
+  .col-head strong { font-size: 13.5px; }
+  .preview-box {
+    background: #fff; border: 1px solid var(--border); border-radius: 8px;
+    height: 115px; overflow: auto; display: flex; justify-content: center; align-items: flex-start;
+    padding: 4px; margin: 8px 0;
+  }
+  .preview-box img { max-width: 100%; height: auto; display: block; }
+  .table-wrap {
+    overflow: auto; max-height: 360px;
+    border: 1px solid var(--border); border-radius: 8px; background: #fff;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td {
+    padding: 7px 10px; border-bottom: 1px solid #eee8e0;
+    border-right: 1px solid #f1ece5; text-align: left;
+  }
+  th { background: #f8e5da; color: #7a2e0b; font-weight: 700; position: sticky; top: 0; }
+  .empty-state {
+    padding: 26px; text-align: center; color: var(--muted);
+    border: 1.5px dashed var(--border); border-radius: 10px; font-size: 13px;
+  }
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.45);
+    display: none; place-items: center; z-index: 99;
+  }
+  .modal {
+    background: #fff; border-radius: 12px; padding: 16px;
+    width: min(560px, 92vw); border: 1px solid var(--border);
+  }
+  textarea {
+    width: 100%; height: 220px; font-family: Consolas, monospace;
+    font-size: 12px; padding: 10px; border-radius: 8px; border: 1px solid var(--border);
+  }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <div class="logo">ET</div>
+      <div>
+        <h1>ExtTab</h1>
+        <p>Leitura rápida de tabelas na tela para CSV e integração com automações da rotina.</p>
+      </div>
+    </div>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <span id="ocrBadge" class="pill">OCR: Verificando...</span>
+      <span id="statusBadge" class="pill">● Parado</span>
+    </div>
+  </div>
 
-def iniciar_monitor_atalhos(api: ExtTabAPI) -> None:
-    mapa_vk = {
-        "F2": 0x71, "F3": 0x72, "F4": 0x73, "F5": 0x74,
-        "F6": 0x75, "F7": 0x76, "F8": 0x77, "F9": 0x78,
-        "F10": 0x79, "F11": 0x7A, "F12": 0x7B,
+  <div class="tabs-bar">
+    <div class="tabs-left" id="tabsContainer"></div>
+    <div class="tabs-right">
+      <button class="btn" onclick="salvarProjeto()">Salvar Projeto</button>
+      <button class="btn" id="btnProjetos" onclick="abrirProjetos()">Projetos Salvos (0)</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div>
+      <div class="card">
+        <div class="card-title">
+          <span>1. ADICIONAR COLUNA</span>
+          <button class="btn" style="padding:4px 8px; font-size:11.5px;" onclick="atualizarJanelas()">Atualizar Janelas</button>
+        </div>
+
+        <label>Nome da coluna</label>
+        <input type="text" id="colNome" placeholder="Ex: Conferência, Box, Placa..." />
+
+        <label>Janela / Aplicativo alvo desta coluna</label>
+        <div class="row-inline">
+          <select id="colJanela"></select>
+          <button class="btn" onclick="atualizarJanelas()" title="Recarregar janelas">↻</button>
+          <button class="btn" onclick="focarJanelaSelecionada()">Focar</button>
+        </div>
+
+        <label>Tipo de dado da coluna</label>
+        <select id="colTipo">
+          <option value="padrao">Padrão (Texto e Números)</option>
+          <option value="numerico">Numérico (dígitos e decimais)</option>
+          <option value="texto">Texto (somente letras/palavras)</option>
+          <option value="data">Data / Hora (dd/mm/aaaa)</option>
+        </select>
+
+        <label>Máscara de extração / exclusão (opcional)</label>
+        <input type="text" id="colMascara" placeholder="Ex: @@@ @@@@ X" />
+        <div class="hint-box">
+          <span class="badge-key">@</span> letra/número •
+          <span class="badge-key">#</span> número •
+          <span class="badge-key">$</span> letra •
+          <span class="badge-key">X</span> manter.<br/>
+          Ex.: <span class="badge-key">@@@ @@@@ X</span> extrai apenas o destino após a placa.
+        </div>
+
+        <label class="chk-row">
+          <input type="checkbox" id="colManterSemPadrao" checked />
+          Manter linhas sem o padrão (ex: MARINGÁ)
+        </label>
+
+        <button class="btn btn-primary" onclick="marcarAreaWinSpy()">
+          ⌖ Marcar Área com WinSpy (AHK)
+        </button>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>2. GATILHO & AUTOMAÇÃO</span></div>
+        <button class="btn" style="width:100%; margin-bottom:8px;" onclick="mostrarScriptAhk()">
+          &lt;&gt; Gerar Script AHK v2
+        </button>
+        <div class="two-col">
+          <div>
+            <label>Tecla para iniciar</label>
+            <select id="teclaInicio" onchange="salvarGatilhos()">
+              <option value="F2">F2 (Global)</option>
+              <option value="F4">F4 (Global)</option>
+              <option value="F6">F6 (Global)</option>
+              <option value="F8">F8 (Global)</option>
+              <option value="F9">F9 (Global)</option>
+            </select>
+          </div>
+          <div>
+            <label>Sinal ao terminar</label>
+            <select id="teclaFim" onchange="salvarGatilhos()">
+              <option value="F3">Enviar F3</option>
+              <option value="F5">Enviar F5</option>
+              <option value="F7">Enviar F7</option>
+              <option value="Nenhum">Nenhum</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card">
+        <div class="card-title">
+          <span id="tituloColunas">COLUNAS CONFIGURADAS & PRÉVIA DO RECORTE (0)</span>
+          <div style="display:flex; gap:6px;">
+            <button class="btn" onclick="lerAgora()">Ler Todas Agora</button>
+            <button class="btn" onclick="limparTodasColunas()">Limpar Todas</button>
+          </div>
+        </div>
+        <div id="listaColunas"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span id="tituloTabela">DADOS EXTRAÍDOS — TABELA (0 LINHAS × 0 COLUNAS)</span>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="btn" onclick="exportarCsv()">Exportar CSV</button>
+            <button class="btn" onclick="copiarColunaSelecionada()">Copiar Coluna</button>
+            <button class="btn" onclick="copiarTabela()">Copiar Tabela</button>
+            <button class="btn" onclick="limparDados()">Limpar Prévia</button>
+          </div>
+        </div>
+        <div id="tabelaDados"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-bg" id="modalBg" onclick="fecharModal(event)">
+    <div class="modal" onclick="event.stopPropagation()">
+      <div class="card-title">
+        <span id="modalTitulo">Detalhes</span>
+        <button class="btn" onclick="document.getElementById('modalBg').style.display='none'">Fechar</button>
+      </div>
+      <div id="modalCorpo"></div>
+    </div>
+  </div>
+
+<script>
+let ESTADO = null;
+let COLUNA_SELECIONADA_ID = null;
+
+async function carregarEstado() {
+  ESTADO = await pywebview.api.obter_estado_inicial();
+  renderizarTudo();
+}
+
+window.__exttabAtualizarUI = carregarEstado;
+
+function getLeituraAtiva() {
+  if (!ESTADO || !ESTADO.leituras) return null;
+  return ESTADO.leituras.find(l => l.id === ESTADO.leitura_ativa_id) || ESTADO.leituras[0];
+}
+
+function renderizarTudo() {
+  if (!ESTADO) return;
+  const lt = getLeituraAtiva();
+
+  const ocrBadge = document.getElementById("ocrBadge");
+  ocrBadge.textContent = ESTADO.tesseract_ok ? "OCR: Tesseract Ativo" : "OCR: Windows Nativo";
+  document.getElementById("statusBadge").textContent = "● " + (ESTADO.status_texto || "Parado");
+  document.getElementById("btnProjetos").textContent = `Projetos Salvos (${(ESTADO.projetos_salvos || []).length})`;
+
+  const tabsEl = document.getElementById("tabsContainer");
+  tabsEl.innerHTML = "";
+  (ESTADO.leituras || []).forEach(item => {
+    const b = document.createElement("button");
+    b.className = "tab-btn" + (item.id === ESTADO.leitura_ativa_id ? " active" : "");
+    b.textContent = `${item.nome} [${item.tecla_inicio || "F2"}]`;
+    b.onclick = async () => {
+      ESTADO = await pywebview.api.selecionar_leitura(item.id);
+      renderizarTudo();
+    };
+    tabsEl.appendChild(b);
+  });
+  const addBtn = document.createElement("button");
+  addBtn.className = "btn";
+  addBtn.textContent = "+ Nova Leitura";
+  addBtn.onclick = async () => {
+    ESTADO = await pywebview.api.nova_leitura();
+    renderizarTudo();
+  };
+  tabsEl.appendChild(addBtn);
+
+  const selJanela = document.getElementById("colJanela");
+  const valAnterior = selJanela.value;
+  selJanela.innerHTML = '<option value="0|">Detectar via WinSpy (Automático)</option>';
+  (ESTADO.janelas || []).forEach(j => {
+    const opt = document.createElement("option");
+    opt.value = `${j.hwnd}|${j.titulo}`;
+    opt.textContent = j.titulo;
+    selJanela.appendChild(opt);
+  });
+  if (valAnterior) selJanela.value = valAnterior;
+
+  if (!lt) return;
+  document.getElementById("teclaInicio").value = lt.tecla_inicio || "F2";
+  document.getElementById("teclaFim").value = lt.tecla_fim || "F3";
+
+  const cols = lt.colunas || [];
+  if (cols.length && !cols.some(c => c.id === COLUNA_SELECIONADA_ID)) {
+    COLUNA_SELECIONADA_ID = cols[0].id;
+  }
+  document.getElementById("tituloColunas").textContent =
+    `COLUNAS CONFIGURADAS & PRÉVIA DO RECORTE (${cols.length})`;
+
+  const listaEl = document.getElementById("listaColunas");
+  if (!cols.length) {
+    listaEl.innerHTML = '<div class="empty-state">Nenhuma coluna marcada nesta leitura. Clique em "Marcar Área com WinSpy (AHK)" ao lado.</div>';
+  } else {
+    const grid = document.createElement("div");
+    grid.className = "cols-grid";
+    cols.forEach((c, idx) => {
+      const card = document.createElement("div");
+      card.className = "col-card" + (c.id === COLUNA_SELECIONADA_ID ? " selected" : "");
+      card.onclick = () => { COLUNA_SELECIONADA_ID = c.id; renderizarTudo(); };
+
+      card.innerHTML = `
+        <div class="col-head">
+          <strong>${idx + 1}. ${escapeHtml(c.nome)}</strong>
+          <div style="display:flex; gap:4px;">
+            <button class="btn" style="padding:3px 7px; font-size:11.5px;" onclick="event.stopPropagation(); relerColuna('${c.id}')">Ler Agora</button>
+            <button class="btn" style="padding:3px 7px; font-size:11.5px;" onclick="event.stopPropagation(); removerColuna('${c.id}')">Remover</button>
+          </div>
+        </div>
+        <div style="font-size:11.5px; color:var(--muted);">
+          Janela: ${escapeHtml(c.janela_titulo || "Tela")} • ${c.w}×${c.h}px • <strong>${(c.valores || []).length} linha(s)</strong>
+        </div>
+        <div class="preview-box">
+          ${c.preview_data_url ? `<img src="${c.preview_data_url}" />` : "Sem prévia"}
+        </div>
+        <div style="font-size:11.5px; color:var(--muted);">
+          Tipo: <strong>${escapeHtml(c.tipo_dado)}</strong> ${c.mascara ? "• Máscara: <code>" + escapeHtml(c.mascara) + "</code>" : ""}
+        </div>
+      `;
+      grid.appendChild(card);
+    });
+    listaEl.innerHTML = "";
+    listaEl.appendChild(grid);
+  }
+
+  const maxLinhas = cols.reduce((m, c) => Math.max(m, (c.valores || []).length), 0);
+  document.getElementById("tituloTabela").textContent =
+    `DADOS EXTRAÍDOS — TABELA (${maxLinhas} LINHAS × ${cols.length} COLUNAS)`;
+
+  const tabEl = document.getElementById("tabelaDados");
+  if (!cols.length || maxLinhas === 0) {
+    tabEl.innerHTML = '<div class="empty-state">Nenhuma linha extraída ainda.</div>';
+  } else {
+    let html = '<div class="table-wrap"><table><thead><tr><th style="width:44px;">#</th>';
+    cols.forEach((c, idx) => {
+      html += `<th>${idx + 1}. ${escapeHtml(c.nome)}</th>`;
+    });
+    html += "</tr></thead><tbody>";
+    for (let r = 0; r < maxLinhas; r++) {
+      html += `<tr><td style="color:var(--muted);">${r + 1}</td>`;
+      cols.forEach(c => {
+        const val = (c.valores && r < c.valores.length) ? c.valores[r] : "";
+        html += `<td>${escapeHtml(val)}</td>`;
+      });
+      html += "</tr>";
     }
+    html += "</tbody></table></div>";
+    tabEl.innerHTML = html;
+  }
+}
 
-    def loop_teclas():
-        ultimo_disparo = 0.0
-        while True:
-            time.sleep(0.06)
-            agora = time.time()
+async function marcarAreaWinSpy() {
+  const nome = document.getElementById("colNome").value.trim();
+  const janRaw = document.getElementById("colJanela").value || "0|";
+  const sepIdx = janRaw.indexOf("|");
+  const hwnd = parseInt(janRaw.slice(0, sepIdx) || "0", 10);
+  const titulo = janRaw.slice(sepIdx + 1);
+  const tipo = document.getElementById("colTipo").value;
+  const mascara = document.getElementById("colMascara").value;
+  const manter = document.getElementById("colManterSemPadrao").checked;
 
-            if _RT.rodando and (user32.GetAsyncKeyState(VK_ESCAPE) & 0x8000):
-                api.parar_loop()
-                ultimo_disparo = agora
-                continue
+  const res = await pywebview.api.selecionar_com_ahk(nome, hwnd, titulo, tipo, mascara, manter);
+  if (!res.ok) {
+    if (!res.cancelado && res.erro) alert(res.erro);
+    return;
+  }
+  document.getElementById("colNome").value = "";
+  COLUNA_SELECIONADA_ID = res.coluna.id;
+  await carregarEstado();
+}
 
-            if _RT.rodando or (agora - ultimo_disparo) < 0.6:
-                continue
+async function relerColuna(id) {
+  await pywebview.api.atualizar_coluna(id, null, null, null, null, null, null, true);
+  await carregarEstado();
+}
 
-            tabs = _RT.state_cache.get("tabs") or []
-            active_id = _RT.state_cache.get("activeTabId")
-            ordenadas = sorted(tabs, key=lambda t: 0 if t.get("id") == active_id else 1)
+async function removerColuna(id) {
+  await pywebview.api.remover_coluna(id);
+  await carregarEstado();
+}
 
-            for tab in ordenadas:
-                gatilho = (tab.get("teclaGatilho") or "none").strip()
-                if gatilho == "none":
-                    continue
+async function limparTodasColunas() {
+  await pywebview.api.limpar_todas_colunas();
+  await carregarEstado();
+}
 
-                partes = [p.strip().upper() for p in gatilho.split("+")]
-                req_ctrl = "CTRL" in partes
-                req_shift = "SHIFT" in partes
-                vk = mapa_vk.get(partes[-1])
-                if not vk:
-                    continue
+async function limparDados() {
+  await pywebview.api.limpar_dados_extraidos();
+  await carregarEstado();
+}
 
-                if user32.GetAsyncKeyState(vk) & 0x8000:
-                    ctrl_ok = not req_ctrl or bool(user32.GetAsyncKeyState(0x11) & 0x8000)
-                    shift_ok = not req_shift or bool(user32.GetAsyncKeyState(0x10) & 0x8000)
-                    if ctrl_ok and shift_ok:
-                        ultimo_disparo = agora
-                        api.iniciar_loop(tab["id"], tab)
-                        break
+async function lerAgora() {
+  const res = await pywebview.api.ler_agora();
+  if (!res.ok && res.erro) alert(res.erro);
+  await carregarEstado();
+}
 
-    threading.Thread(target=loop_teclas, daemon=True).start()
+async function atualizarJanelas() {
+  ESTADO.janelas = await pywebview.api.listar_janelas();
+  renderizarTudo();
+}
+
+async function focarJanelaSelecionada() {
+  const janRaw = document.getElementById("colJanela").value || "0|";
+  const sepIdx = janRaw.indexOf("|");
+  const hwnd = parseInt(janRaw.slice(0, sepIdx) || "0", 10);
+  const titulo = janRaw.slice(sepIdx + 1);
+  await pywebview.api.focar_janela_alvo(hwnd, titulo);
+}
+
+async function salvarGatilhos() {
+  const ini = document.getElementById("teclaInicio").value;
+  const fim = document.getElementById("teclaFim").value;
+  await pywebview.api.atualizar_gatilhos_leitura(ini, fim);
+  await carregarEstado();
+}
+
+async function salvarProjeto() {
+  const nome = prompt("Nome do projeto:", ESTADO.projeto_nome || "Leitura 1");
+  if (!nome) return;
+  const res = await pywebview.api.salvar_projeto(nome);
+  if (res.ok) {
+    alert("Projeto salvo em:\n" + res.arquivo);
+    await carregarEstado();
+  }
+}
+
+async function abrirProjetos() {
+  const lista = ESTADO.projetos_salvos || [];
+  document.getElementById("modalTitulo").textContent = "Projetos Salvos";
+  const corpo = document.getElementById("modalCorpo");
+  if (!lista.length) {
+    corpo.innerHTML = "<p>Nenhum projeto salvo ainda.</p>";
+  } else {
+    corpo.innerHTML = lista.map(p =>
+      `<div style="display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid #eee;">
+        <strong>${escapeHtml(p)}</strong>
+        <button class="btn" onclick="carregarProjetoNome('${escapeHtml(p)}')">Abrir</button>
+      </div>`
+    ).join("");
+  }
+  document.getElementById("modalBg").style.display = "grid";
+}
+
+async function carregarProjetoNome(nome) {
+  const res = await pywebview.api.carregar_projeto(nome);
+  if (res.ok) {
+    document.getElementById("modalBg").style.display = "none";
+    await carregarEstado();
+  }
+}
+
+async function exportarCsv() {
+  const res = await pywebview.api.exportar_csv();
+  if (res.ok) alert("CSV exportado para:\n" + res.arquivo);
+}
+
+async function mostrarScriptAhk() {
+  const res = await pywebview.api.gerar_script_ahk_integracao();
+  document.getElementById("modalTitulo").textContent = "Script AutoHotkey v2 de Integração";
+  document.getElementById("modalCorpo").innerHTML = `<textarea readonly>${escapeHtml(res.script || "")}</textarea>`;
+  document.getElementById("modalBg").style.display = "grid";
+}
+
+function copiarColunaSelecionada() {
+  const lt = getLeituraAtiva();
+  if (!lt) return;
+  const col = (lt.colunas || []).find(c => c.id === COLUNA_SELECIONADA_ID) || (lt.colunas || [])[0];
+  if (!col) return;
+  navigator.clipboard.writeText((col.valores || []).join("\n"));
+}
+
+function copiarTabela() {
+  const lt = getLeituraAtiva();
+  if (!lt || !lt.colunas || !lt.colunas.length) return;
+  const maxLinhas = lt.colunas.reduce((m, c) => Math.max(m, (c.valores || []).length), 0);
+  const linhas = [];
+  for (let r = 0; r < maxLinhas; r++) {
+    linhas.push(lt.colunas.map(c => (c.valores && r < c.valores.length) ? c.valores[r] : "").join("\t"));
+  }
+  navigator.clipboard.writeText(linhas.join("\n"));
+}
+
+function fecharModal(ev) {
+  if (ev.target.id === "modalBg") document.getElementById("modalBg").style.display = "none";
+}
+
+function escapeHtml(s) {
+  return String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+window.addEventListener("pywebviewready", carregarEstado);
+</script>
+</body>
+</html>
+"""
 
 
-# ==============================================================================
-# PONTO DE ENTRADA DA APLICAÇÃO
-# ==============================================================================
+def iniciar_aplicacao() -> None:
+    threading.Thread(target=instalar_tesseract_portatil_background, daemon=True).start()
+    _RT.rebind_hotkeys()
 
-def main() -> None:
-    if not HTML_PATH.exists():
-        raise FileNotFoundError(f"Arquivo de interface não encontrado: {HTML_PATH}")
-
-    api = ExtTabAPI()
-    iniciar_monitor_atalhos(api)
-
-    window = webview.create_window(
+    api = ExtTabApi()
+    win = webview.create_window(
         title="ExtTab — Extrator de Tabelas",
-        url=HTML_PATH.as_uri(),
+        html=HTML_UI,
         js_api=api,
-        width=1280,
+        width=1260,
         height=820,
-        min_size=(980, 660),
+        min_size=(960, 640),
     )
-    _RT.window = window
-    window.events.closing += _verificar_antes_de_fechar
+    _RT.window = win
     webview.start(debug=False)
 
 
 if __name__ == "__main__":
-    main()
+    iniciar_aplicacao()

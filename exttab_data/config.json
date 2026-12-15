@@ -1,0 +1,10 @@
+{
+  "ultimo_projeto": "Leitura 1",
+  "export_csv_path": "C:\\Users\\D8059GD\\Documents\\SnapGrab\\exttab_data\\exports\\saida_exttab.csv",
+  "auto_export_csv": true,
+  "csv_separador": ";",
+  "incluir_cabecalho_csv": true,
+  "intervalo_loop_ms": 1500,
+  "tesseract_cmd": "C:\\Users\\D8059GD\\AppData\\Local\\Programs\\Tesseract-OCR\\tesseract.exe",
+  "ahk_exe": ""
+}
